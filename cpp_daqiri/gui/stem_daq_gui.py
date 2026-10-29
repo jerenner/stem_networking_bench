@@ -30,6 +30,25 @@ from stem_stream_protocol import decode_product  # noqa: E402
 from stem_instrument_protocol import instrument_view, measurement_text  # noqa: E402
 
 
+BOARD_CTL_SCRIPT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "fpga", "board_ctl.py")
+)
+BOARDS = ("master", "slave")
+ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
+
+
+def tile_list(value: int) -> str:
+    """Bit set -> compact tile list such as "16-17,26-29"."""
+    tiles = [i for i in range(30) if value >> i & 1]
+    runs: list[str] = []
+    for tile in tiles:
+        if runs and int(runs[-1].split("-")[-1]) == tile - 1:
+            runs[-1] = f"{runs[-1].split('-')[0]}-{tile}"
+        else:
+            runs.append(str(tile))
+    return ",".join(runs) or "none"
+
+
 STAGES = [
     "raw",
     "dark_subtracted",
@@ -224,6 +243,7 @@ class Product:
 class MainWindow(QtWidgets.QMainWindow):
     control_request = QtCore.Signal(str, object)
     dark_result = QtCore.Signal(object)
+    board_result = QtCore.Signal(object)
 
     def __init__(
         self,
@@ -233,6 +253,7 @@ class MainWindow(QtWidgets.QMainWindow):
         max_render_hz: float,
         controls_only: bool = False,
         dark_options: dict | None = None,
+        board_options: dict | None = None,
     ):
         super().__init__()
         self.controls_only = controls_only
@@ -240,6 +261,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dark_options = dark_options or {}
         self.dark_job: dict | None = None
         self.dark_result.connect(self.on_dark_result)
+        # "FPGA boards": TLBBTC slow control over SSH to the host on each board's 1G cable.
+        self.board_options = board_options or {}
+        self.board_busy = False
+        self.board_status: dict[str, dict | None] = {}
+        self.board_last_frame: dict[str, tuple[float, int]] = {}
+        self.board_restarts_at_dark: dict[str, int] | None = None
+        self.board_result.connect(self.on_board_result)
         self.setWindowTitle(
             "STEM DAQ Control" if controls_only else "STEM DAQ Console"
         )
@@ -264,6 +292,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.poll_timer.timeout.connect(self.poll_control)
         self.poll_timer.start(1000)
         self.poll_control(initial=True)
+        self.board_timer = QtCore.QTimer(self)
+        self.board_timer.timeout.connect(self.board_auto_refresh)
+        self.board_timer.start(10000)
+        if self.board_options:
+            self.refresh_boards()
 
     def _build_ui(self, stream_endpoint: str, control_endpoint: str) -> None:
         central = QtWidgets.QWidget()
@@ -397,6 +430,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._runtime_tab(), "Live controls")
+        tabs.addTab(self._boards_tab(), "FPGA boards")
         tabs.addTab(self._restart_tab(), "Apply on restart")
         tabs.addTab(self._instrument_tab(), "Camera / detector")
         status = QtWidgets.QWidget()
@@ -547,6 +581,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dark_active = QtWidgets.QLabel("unknown")
         self.dark_active.setWordWrap(True)
         form.addRow("Active dark", self.dark_active)
+        self.dark_warning = QtWidgets.QLabel("")
+        self.dark_warning.setWordWrap(True)
+        self.dark_warning.setStyleSheet("color:#a13c2f;")
+        self.dark_warning.hide()
+        form.addRow(self.dark_warning)
         self.dark_note = add_row(form, "Note", QtWidgets.QLineEdit())
         self.dark_note.setPlaceholderText("optional, stored with the dark")
         self.dark_keep_raw = add_row(form, "Keep raw bursts", QtWidgets.QCheckBox())
@@ -560,7 +599,17 @@ class MainWindow(QtWidgets.QMainWindow):
             "restart, resync or re-align the FPGA boards between the dark and the data."
         )
         self.dark_button.clicked.connect(self.take_dark)
-        form.addRow(self.dark_button)
+        self.dark_load_button = QtWidgets.QPushButton("Load archived dark...")
+        self.dark_load_button.setObjectName("secondary")
+        self.dark_load_button.setToolTip(
+            "Restart RX with a dark from the archive (only valid if the FPGA boards were not "
+            "restarted since it was taken)."
+        )
+        self.dark_load_button.clicked.connect(self.load_archived_dark)
+        dark_buttons = QtWidgets.QHBoxLayout()
+        dark_buttons.addWidget(self.dark_button)
+        dark_buttons.addWidget(self.dark_load_button)
+        form.addRow(dark_buttons)
         self.dark_status = QtWidgets.QLabel("Idle")
         self.dark_status.setWordWrap(True)
         self.dark_status.setTextInteractionFlags(
@@ -624,6 +673,146 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(buttons)
         layout.addWidget(burst)
         layout.addStretch()
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        scroll.setWidget(content)
+        return scroll
+
+    BOARD_ROWS = [
+        ("cable", "Slow control"),
+        ("frame", "Frame number"),
+        ("fps", "Frame rate"),
+        ("readout", "Readout"),
+        ("mask", "Disabled tiles"),
+        ("unlocked", "Enabled tiles not locked"),
+        ("restarts", "Restarts / align"),
+        ("coarse", "Coarse offset"),
+        ("link", "Frame link"),
+        ("linkcnt", "Link packets / mismatches / errors"),
+        ("cmac", "100GE ports aligned"),
+        ("destoffset", "Per-port dest offset"),
+    ]
+
+    def _boards_tab(self) -> QtWidgets.QWidget:
+        content = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(content)
+
+        status = QtWidgets.QGroupBox("Board status")
+        status_layout = QtWidgets.QVBoxLayout(status)
+        self.board_table = QtWidgets.QTableWidget(len(self.BOARD_ROWS), len(BOARDS))
+        self.board_table.setHorizontalHeaderLabels([b.capitalize() for b in BOARDS])
+        self.board_table.setVerticalHeaderLabels([label for _, label in self.BOARD_ROWS])
+        self.board_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.board_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeMode.Stretch
+        )
+        self.board_table.setMinimumHeight(390)
+        status_layout.addWidget(self.board_table)
+        row = QtWidgets.QHBoxLayout()
+        self.board_refresh_button = QtWidgets.QPushButton("Refresh")
+        self.board_refresh_button.clicked.connect(self.refresh_boards)
+        row.addWidget(self.board_refresh_button)
+        self.board_auto = QtWidgets.QCheckBox("Auto refresh (10 s)")
+        self.board_auto.setChecked(True)
+        row.addWidget(self.board_auto)
+        row.addStretch()
+        status_layout.addLayout(row)
+        layout.addWidget(status)
+
+        sync = QtWidgets.QGroupBox("Frame sync")
+        sync_layout = QtWidgets.QGridLayout(sync)
+        self.board_restart_button = QtWidgets.QPushButton("Restart both + resync link")
+        self.board_restart_button.setToolTip(
+            "Synchronized deskew FIFO restart on master and slave, master drives the frame "
+            "link, slave loads the master frame number, counters cleared. Invalidates the dark."
+        )
+        self.board_restart_button.clicked.connect(self.board_restart_and_link)
+        self.board_resync_button = QtWidgets.QPushButton("Resync frame link")
+        self.board_resync_button.setToolTip(
+            "Slave loads the master frame number again, then link counters are cleared."
+        )
+        self.board_resync_button.clicked.connect(self.board_link_resync)
+        self.board_clear_button = QtWidgets.QPushButton("Clear link counters")
+        self.board_clear_button.setObjectName("secondary")
+        self.board_clear_button.clicked.connect(self.board_link_clear)
+        sync_layout.addWidget(self.board_restart_button, 0, 0, 1, 2)
+        sync_layout.addWidget(self.board_resync_button, 1, 0)
+        sync_layout.addWidget(self.board_clear_button, 1, 1)
+        layout.addWidget(sync)
+
+        mask = QtWidgets.QGroupBox("Tile mask (both boards)")
+        form = QtWidgets.QFormLayout(mask)
+        self.board_mask = add_row(form, "Disable mask", QtWidgets.QLineEdit("0x3c030000"))
+        self.board_mask.setToolTip("bit i = tile i ignored; 0x3c030000 = tiles 16-17, 26-29")
+        self.board_mask.textChanged.connect(self._board_mask_hint)
+        self.board_mask_tiles = QtWidgets.QLabel("")
+        form.addRow("Disabled tiles", self.board_mask_tiles)
+        self._board_mask_hint()
+        self.board_mask_button = QtWidgets.QPushButton("Apply mask to both boards")
+        self.board_mask_button.clicked.connect(self.board_apply_mask)
+        form.addRow(self.board_mask_button)
+        layout.addWidget(mask)
+
+        bringup = QtWidgets.QGroupBox("After a power cycle")
+        bringup_layout = QtWidgets.QVBoxLayout(bringup)
+        note = QtWidgets.QLabel(
+            "Pings all 32 receiver/board paths, masks all tiles, sends thermallimit 0 and "
+            "resync_once to the DAQ server, applies the mask above, then restarts both "
+            "boards and resyncs the frame link. Takes about 1-2 minutes."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("subtitle")
+        bringup_layout.addWidget(note)
+        self.board_bringup_button = QtWidgets.QPushButton("Full bring-up (ADC resync)")
+        self.board_bringup_button.setObjectName("danger")
+        self.board_bringup_button.clicked.connect(self.board_full_bringup)
+        bringup_layout.addWidget(self.board_bringup_button)
+        layout.addWidget(bringup)
+
+        regs = QtWidgets.QGroupBox("Register access")
+        grid = QtWidgets.QGridLayout(regs)
+        self.board_reg_board = combo(list(BOARDS) + ["both"])
+        self.board_reg_addr = QtWidgets.QLineEdit("0x0426")
+        self.board_reg_value = QtWidgets.QLineEdit()
+        self.board_reg_value.setPlaceholderText("value (write only)")
+        self.board_read_button = QtWidgets.QPushButton("Read")
+        self.board_read_button.clicked.connect(lambda: self.board_register(False))
+        self.board_write_button = QtWidgets.QPushButton("Write")
+        self.board_write_button.setObjectName("danger")
+        self.board_write_button.clicked.connect(lambda: self.board_register(True))
+        grid.addWidget(self.board_reg_board, 0, 0)
+        grid.addWidget(self.board_reg_addr, 0, 1)
+        grid.addWidget(self.board_reg_value, 0, 2)
+        grid.addWidget(self.board_read_button, 1, 1)
+        grid.addWidget(self.board_write_button, 1, 2)
+        layout.addWidget(regs)
+
+        self.board_log = QtWidgets.QPlainTextEdit()
+        self.board_log.setReadOnly(True)
+        self.board_log.setMinimumHeight(160)
+        self.board_log.setMaximumBlockCount(2000)
+        layout.addWidget(self.board_log)
+
+        self.board_buttons = [
+            self.board_refresh_button,
+            self.board_restart_button,
+            self.board_resync_button,
+            self.board_clear_button,
+            self.board_mask_button,
+            self.board_bringup_button,
+            self.board_read_button,
+            self.board_write_button,
+        ]
+        if not self.board_options:
+            for button in self.board_buttons:
+                button.setEnabled(False)
+            self.board_log.appendPlainText("Board control disabled (no --board-* options).")
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1010,6 +1199,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "receivers": int(state.get("effective_config", {}).get("num_receivers", 2)),
             "saved_burst": {key: burst[key] for key in self.BURST_KEYS if key in burst},
         }
+        self.board_restarts_at_dark = self._board_restart_counts()
+        self._update_dark_warning()
         self.dark_button.setEnabled(False)
         self._dark_status(f"Capturing raw bursts ({stamp})")
         self.send_control(
@@ -1026,6 +1217,57 @@ class MainWindow(QtWidgets.QMainWindow):
                     "capture_count": 1,
                     "rearm_after_write": False,
                     "strict_complete": False,
+                },
+            },
+        )
+
+    def load_archived_dark(self) -> None:
+        if self.dark_job is not None:
+            return
+        o = self.dark_options
+        archive = o["archive_dir"].rstrip("/")
+        try:
+            run = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o["host"],
+                 f"cd {archive} && ls -1t dark_*.h5"],
+                capture_output=True, text=True, timeout=30,
+            )
+            names = run.stdout.split()
+        except Exception as error:  # pragma: no cover - environment dependent
+            self._dark_status(f"Failed to list the archive: {error}", error=True)
+            return
+        if not names:
+            self._dark_status(f"No darks in {o['host']}:{archive}", error=True)
+            return
+        name, ok = QtWidgets.QInputDialog.getItem(
+            self, "Load archived dark", "Dark (newest first):", names, 0, False
+        )
+        if not ok:
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Load archived dark",
+            f"Restart RX with {name}? (about 1 min without data)\n\nOnly valid if the FPGA "
+            "boards were not restarted, resynced or re-aligned since it was taken.",
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        path = f"{o['container_dir'].rstrip('/')}/{name}"
+        self.dark_job = {"stage": "loading", "stamp": name, "container_path": path}
+        self.board_restarts_at_dark = self._board_restart_counts()
+        self._update_dark_warning()
+        self.dark_button.setEnabled(False)
+        self._dark_status(f"Loading {path}")
+        self.send_control(
+            "dark_stage",
+            {
+                "command": "stage_restart",
+                "updates": {
+                    "processor": {
+                        "subtract_dark_frame": True,
+                        "dark_frame_path": path,
+                        "dark_frame_dataset": "/processed",
+                    }
                 },
             },
         )
@@ -1153,6 +1395,359 @@ class MainWindow(QtWidgets.QMainWindow):
                 },
             },
         )
+
+    # ---- FPGA boards: every job runs in a worker thread; results come back via board_result.
+
+    def _board_ssh(self, host: str, command: str, stdin: str | None = None, timeout: float = 60):
+        return subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-stemgui-%C",
+                "-o", "ControlPersist=120", host, command,
+            ],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    def _board_ops(self, board: str, *ops: str) -> list:
+        """Run board_ctl.py ops on one board; raises RuntimeError with the board's error."""
+        host, ip = self.board_options[board]
+        with open(BOARD_CTL_SCRIPT) as f:
+            script = f.read()
+        run = self._board_ssh(host, f"python3 - {ip} " + " ".join(ops), stdin=script)
+        lines = run.stdout.strip().splitlines()
+        result = json.loads(lines[-1]) if lines else {
+            "ok": False, "error": run.stderr.strip()[-300:] or f"no output from {host}"
+        }
+        if not result.get("ok"):
+            raise RuntimeError(f"{board}: {result.get('error')}")
+        return result["results"]
+
+    def _daq_server(self, command: str, wait: int) -> None:
+        host = self.board_options["daq_server"]
+        run = self._board_ssh(
+            host,
+            f"echo {shlex.quote(command)} | nc -q {wait} localhost 42003",
+            timeout=wait + 60,
+        )
+        if run.returncode != 0:
+            raise RuntimeError(f"DAQ server '{command}' failed: {run.stderr.strip()[-200:]}")
+
+    def _board_job(self, title: str, steps) -> None:
+        """steps(log) runs in a thread; log(text) appends to the board log."""
+        if self.board_busy or not self.board_options:
+            return
+        self.board_busy = True
+        for button in self.board_buttons:
+            button.setEnabled(False)
+
+        def worker() -> None:
+            def log(text: str) -> None:
+                self.board_result.emit({"kind": "log", "text": text})
+
+            ok = True
+            if title:
+                log(f"== {title}")
+            try:
+                steps(log)
+            except Exception as error:  # pragma: no cover - environment dependent
+                ok = False
+                log(f"FAILED: {error}")
+            status = {}
+            for board in BOARDS:
+                try:
+                    status[board] = self._board_ops(board, "status")[0]
+                except Exception as error:  # pragma: no cover - environment dependent
+                    status[board] = None
+                    if title:
+                        log(f"status {error}")
+            self.board_result.emit(
+                {"kind": "done", "title": title, "ok": ok, "status": status, "t": time.time()}
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    @QtCore.Slot(object)
+    def on_board_result(self, result: dict) -> None:
+        if result["kind"] == "log":
+            self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {result['text']}")
+            return
+        self.board_busy = False
+        for button in self.board_buttons:
+            button.setEnabled(True)
+        self._show_board_status(result["status"], result["t"])
+        if result["title"]:
+            self.board_log.appendPlainText(
+                f"{time.strftime('%H:%M:%S')}  {'done' if result['ok'] else 'stopped'}: {result['title']}"
+            )
+
+    def board_auto_refresh(self) -> None:
+        if self.board_auto.isChecked() and not self.board_busy:
+            self.refresh_boards()
+
+    def refresh_boards(self) -> None:
+        self._board_job("", lambda log: None)
+
+    def _board_restart_counts(self) -> dict[str, int] | None:
+        status = self.board_status
+        if not all(status.get(board) for board in BOARDS):
+            return None
+        return {board: status[board]["0x0426"] >> 16 for board in BOARDS}
+
+    def _update_dark_warning(self) -> None:
+        now = self._board_restart_counts()
+        stale = (
+            self.board_restarts_at_dark is not None
+            and now is not None
+            and now != self.board_restarts_at_dark
+        )
+        self.dark_warning.setText(
+            "FPGA boards restarted since this dark was taken (restart counter "
+            f"{self.board_restarts_at_dark} -> {now}): take a new dark."
+            if stale
+            else ""
+        )
+        self.dark_warning.setVisible(stale)
+
+    def _show_board_status(self, status: dict, t: float) -> None:
+        self.board_status = status
+        if self.board_restarts_at_dark is None and self.dark_job is None:
+            # Dark loaded before this GUI started: assume it matches the boards as found.
+            self.board_restarts_at_dark = self._board_restart_counts()
+        for column, board in enumerate(BOARDS):
+            regs = status.get(board)
+            host, ip = self.board_options[board]
+            values = {key: "-" for key, _ in self.BOARD_ROWS}
+            bad: set[str] = set()
+            if regs is None:
+                values["cable"] = f"NO REPLY ({ip} via {host})"
+                bad.add("cable")
+                self.board_last_frame.pop(board, None)
+            else:
+                r = {int(k, 16): v for k, v in regs.items()}
+                role = "slave" if r[0x0425] >> 8 & 1 else "master"
+                values["cable"] = f"{ip} via {host}"
+                if role != board:
+                    values["cable"] += f"  (REPORTS {role.upper()})"
+                    bad.add("cable")
+                frame = r[0x042C]
+                values["frame"] = str(frame)
+                last = self.board_last_frame.get(board)
+                fps = None
+                if last and t > last[0]:
+                    fps = ((frame - last[1]) % 2**32) / (t - last[0])
+                    values["fps"] = f"{fps:,.0f} /s"
+                self.board_last_frame[board] = (t, frame)
+                mask = r[0x0420]
+                # 0x0424 bit 0 is a snapshot (the read engine waits for FIFOs many times per
+                # frame), so only the frame counter tells whether readout is stuck.
+                if fps is None:
+                    values["readout"] = "(rate after next refresh)"
+                elif fps >= 100:
+                    values["readout"] = "running"
+                else:
+                    blocking = r[0x0422] & ~mask & ALL_TILES
+                    values["readout"] = f"STALLED (waiting for tiles {tile_list(blocking)})"
+                    bad.update(("fps", "readout"))
+                values["mask"] = f"{tile_list(mask)}  ({mask:#010x})"
+                unlocked = ~r[0x0421] & ~mask & ALL_TILES
+                values["unlocked"] = tile_list(unlocked)
+                if unlocked:
+                    bad.add("unlocked")
+                align = r[0x0426]
+                values["restarts"] = (
+                    f"{align >> 16} restarts, align {'ok' if align >> 9 & 1 else 'NOT ok'}"
+                    + (", busy" if align >> 8 & 1 else "")
+                )
+                if not align >> 9 & 1:
+                    bad.add("restarts")
+                values["coarse"] = str(r[0x0429] & 0x1FFF)
+                link = r[0x042A]
+                if board == "master":
+                    values["link"] = "driving" if link >> 6 & 1 else "NOT driving (link off)"
+                    if not link >> 6 & 1:
+                        bad.add("link")
+                else:
+                    in_sync = link >> 3 & 1
+                    values["link"] = (
+                        ("in sync" if in_sync else "NOT in sync")
+                        + ("" if link >> 1 & 1 else ", no signal")
+                        + (", mismatch seen" if link >> 4 & 1 else "")
+                    )
+                    if not in_sync or link >> 4 & 1:
+                        bad.add("link")
+                count, errors = r[0x042D], r[0x042E] & 0xFFFF
+                values["linkcnt"] = f"{count & 0xFFFF} / {count >> 16} / {errors}"
+                if count >> 16 or errors:
+                    bad.add("linkcnt")
+                flags = [r[a] for a in (0x0120, 0x0130, 0x0140, 0x0150)]
+                aligned = sum(f >> 1 & 1 for f in flags)
+                values["cmac"] = f"{aligned}/4  (watchdog resets {', '.join(str(f >> 16 & 0xFF) for f in flags)})"
+                if aligned < 4:
+                    bad.add("cmac")
+                values["destoffset"] = "on" if r[0x042F] & 1 else "off"
+            for row, (key, _) in enumerate(self.BOARD_ROWS):
+                item = QtWidgets.QTableWidgetItem(values[key])
+                if key in bad:
+                    item.setForeground(QtGui.QColor("#a13c2f"))
+                self.board_table.setItem(row, column, item)
+        self._update_dark_warning()
+
+    def _board_confirm(self, title: str, text: str) -> bool:
+        warn = ""
+        if self.dark_active.text().endswith("(subtracting)"):
+            warn = "\n\nThis invalidates the active dark: take a new dark afterwards."
+        answer = QtWidgets.QMessageBox.question(self, title, text + warn)
+        return answer == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def _restart_and_link(self, log) -> None:
+        for board in BOARDS:
+            count = self._board_ops(board, "restart")[0]
+            log(f"{board}: FIFO restart requested (restarts before: {count})")
+        deadline = time.monotonic() + 15
+        while any(self._board_ops(b, "read:0x0426")[0] >> 8 & 1 for b in BOARDS):
+            if time.monotonic() > deadline:
+                raise RuntimeError("restart still busy after 15 s")
+            time.sleep(0.5)
+        self._board_ops("master", "link:on")
+        log("master: frame link on")
+        self._link_resync(log)
+
+    def _link_resync(self, log) -> None:
+        self._board_ops("slave", "link:sync")
+        log("slave: loaded master frame number")
+        time.sleep(1.0)
+        for board in BOARDS:
+            self._board_ops(board, "link:clear")
+        log("link counters cleared")
+
+    def board_restart_and_link(self) -> None:
+        if self._board_confirm(
+            "Restart boards",
+            "Restart the deskew FIFOs of both boards and resync the frame link?\n"
+            "Data pauses briefly; frame-0 phase and per-tile alignment change.",
+        ):
+            self._board_job("Restart both + resync link", self._restart_and_link)
+
+    def board_link_resync(self) -> None:
+        self._board_job("Resync frame link", self._link_resync)
+
+    def board_link_clear(self) -> None:
+        def steps(log) -> None:
+            for board in BOARDS:
+                self._board_ops(board, "link:clear")
+            log("link counters cleared")
+
+        self._board_job("Clear link counters", steps)
+
+    def _board_mask_value(self) -> int | None:
+        try:
+            return int(self.board_mask.text().strip(), 0) & ALL_TILES
+        except ValueError:
+            return None
+
+    def _board_mask_hint(self) -> None:
+        mask = self._board_mask_value()
+        self.board_mask_tiles.setText("invalid" if mask is None else tile_list(mask))
+
+    def board_apply_mask(self) -> None:
+        mask = self._board_mask_value()
+        if mask is None:
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self, "Tile mask", f"Disable tiles {tile_list(mask)} ({mask:#010x}) on both boards?"
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+
+        def steps(log) -> None:
+            for board in BOARDS:
+                value = self._board_ops(board, f"mask:{mask:#x}")[0]
+                log(f"{board}: mask {value:#010x}")
+
+        self._board_job(f"Apply tile mask {mask:#010x}", steps)
+
+    def _ping_paths(self, log) -> None:
+        targets = " ".join(str(i) for i in range(16, 24))
+        failed = []
+        for host in self.board_options["receivers"]:
+            run = self._board_ssh(
+                host,
+                "for d in enP5p3s0f0np0 enP5p3s0f1np1; do "
+                "s=$(ip -4 -o addr show $d | grep -o '192.168.3.[0-9]*' | head -1); "
+                f"for i in {targets}; do (ping -c3 -i0.2 -W1 -I $s 192.168.3.$i >/dev/null 2>&1 "
+                "&& echo $s .$i ok || echo $s .$i FAIL) & done; done; wait",
+            )
+            lines = run.stdout.split("\n")
+            failed += [f"{host} {line}" for line in lines if line.endswith("FAIL")]
+            log(f"{host}: {sum(line.endswith(' ok') for line in lines)}/16 paths answer")
+        if failed:
+            raise RuntimeError(
+                "paths not answering (boards still booting? retry in a minute): "
+                + "; ".join(failed)
+            )
+
+    def board_full_bringup(self) -> None:
+        mask = self._board_mask_value()
+        if mask is None:
+            return
+        if not self._board_confirm(
+            "Full bring-up",
+            "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, "
+            "thermallimit 0 + resync_once 30 on the DAQ server, mask "
+            f"{mask:#010x}, restart both boards, resync the frame link.",
+        ):
+            return
+
+        def steps(log) -> None:
+            self._ping_paths(log)
+            for board in BOARDS:
+                self._board_ops(board, f"mask:{ALL_TILES:#x}")
+            log("all tiles masked")
+            self._daq_server("thermallimit 0", 3)
+            log("DAQ server: thermallimit 0")
+            for attempt in range(1, 4):
+                log(f"DAQ server: resync_once 30 (try {attempt}, ~45 s)")
+                self._daq_server("resync_once 30", 45)
+                unlocked = {
+                    b: ~self._board_ops(b, "read:0x0421")[0] & ~mask & ALL_TILES for b in BOARDS
+                }
+                if not any(unlocked.values()):
+                    log("all enabled tiles locked on both boards")
+                    break
+                log("not locked: " + ", ".join(f"{b} {tile_list(v)}" for b, v in unlocked.items() if v))
+            else:
+                raise RuntimeError("enabled tiles still not locked after 3 resyncs (mask left at all tiles)")
+            for board in BOARDS:
+                self._board_ops(board, f"mask:{mask:#x}")
+            log(f"mask {mask:#010x} applied")
+            self._restart_and_link(log)
+
+        self._board_job("Full bring-up", steps)
+
+    def board_register(self, write: bool) -> None:
+        board = self.board_reg_board.currentText()
+        boards = list(BOARDS) if board == "both" else [board]
+        try:
+            addr = int(self.board_reg_addr.text().strip(), 0)
+            value = int(self.board_reg_value.text().strip(), 0) if write else None
+        except ValueError:
+            return
+        if write:
+            answer = QtWidgets.QMessageBox.question(
+                self, "Write register", f"Write {value:#010x} to {addr:#06x} on {board}?"
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+
+        def steps(log) -> None:
+            for b in boards:
+                op = f"write:{addr:#x}:{value:#x}" if write else f"read:{addr:#x}"
+                log(f"{b} {addr:#06x} = {self._board_ops(b, op)[0]:#010x}")
+
+        self._board_job(f"{'Write' if write else 'Read'} {addr:#06x} on {board}", steps)
 
     def stop_acquisition(self) -> None:
         answer = QtWidgets.QMessageBox.question(
@@ -1585,6 +2180,24 @@ def parse_args() -> argparse.Namespace:
         default="/data/darks",
         help="the dark archive as mounted inside the RX container",
     )
+    parser.add_argument(
+        "--board-master",
+        default="igx-daq2:192.168.1.128",
+        help="SSH host on the master board's 1G slow-control cable, and the board IP",
+    )
+    parser.add_argument(
+        "--board-slave",
+        default="igx-daq:192.168.1.129",
+        help="SSH host on the slave board's 1G slow-control cable, and the board IP",
+    )
+    parser.add_argument(
+        "--daq-server-host",
+        default="nersc_testbed",
+        help="SSH host running the camera DAQ server (localhost:42003) for ADC resync",
+    )
+    parser.add_argument(
+        "--no-board-control", action="store_true", help="disable the FPGA boards tab"
+    )
     args = parser.parse_args()
     if args.max_render_hz <= 0:
         parser.error("--max-render-hz must be greater than zero")
@@ -1607,6 +2220,14 @@ def main() -> None:
             "repo": args.dark_repo,
             "archive_dir": args.dark_archive_dir,
             "container_dir": args.dark_container_dir,
+        },
+        None
+        if args.no_board_control
+        else {
+            "master": tuple(args.board_master.split(":", 1)),
+            "slave": tuple(args.board_slave.split(":", 1)),
+            "daq_server": args.daq_server_host,
+            "receivers": ["igx-daq", "igx-daq2"],
         },
     )
     window.show()
