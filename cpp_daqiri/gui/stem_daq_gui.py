@@ -49,6 +49,35 @@ def tile_list(value: int) -> str:
     return ",".join(runs) or "none"
 
 
+def _slave_display_rows() -> np.ndarray:
+    """Row index map (display row -> receiver row) fixing the bottom half for display.
+
+    In each board's data stream the pattern row, meta row and 30 BLR rows come first, then the
+    imaging rows from the sensor centre outward. The receiver (cd5d807) places the bottom board's
+    data row d at row 512 + d and mirrors rows 992..1023, which is right for the top half only.
+    Sensor layout of the bottom half: data rows 0..31 -> rows 1023..992 (pattern at the edge),
+    data rows 32..511 -> rows 512..991 (centre outward).
+    """
+    index = np.arange(1024)
+    for d in range(512):
+        source = 512 + d if d < 480 else 1503 - d  # receiver row holding data row d
+        target = 1023 - d if d < 32 else 480 + d
+        index[target] = source
+    return index
+
+
+SLAVE_DISPLAY_ROWS = _slave_display_rows()
+
+
+def slave_layout_applies(metadata: dict, image: np.ndarray) -> bool:
+    return (
+        metadata.get("assembly_mode") == "fpga_tiles"
+        and bool(metadata.get("flip_top_imaging_rows"))
+        and bool(metadata.get("flip_bottom_reference_rows"))
+        and image.shape[0] == 1024
+    )
+
+
 STAGES = [
     "raw",
     "dark_subtracted",
@@ -411,6 +440,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.auto_levels = QtWidgets.QCheckBox("Auto levels")
         self.auto_levels.setChecked(True)
         tools.addWidget(self.auto_levels)
+        self.slave_layout = QtWidgets.QCheckBox("Sensor layout fix (slave)")
+        self.slave_layout.setChecked(True)
+        self.slave_layout.setToolTip(
+            "Display only: put the bottom board's pattern/meta/BLR rows at the bottom edge "
+            "(rows 1023..992) and its imaging rows centre-outward (512..991). The receiver's "
+            "current layout leaves them at rows 512..543. Files and dark subtraction are unchanged."
+        )
+        self.slave_layout.toggled.connect(self.refresh_view)
+        tools.addWidget(self.slave_layout)
         layout.addLayout(tools)
 
         self.viewer_tabs = QtWidgets.QTabWidget()
@@ -1101,6 +1139,11 @@ class MainWindow(QtWidgets.QMainWindow):
             f"{metadata['processing_stage']}  |  batch {metadata['batch_index']}  |  "
             f"first frame {metadata['first_frame']}  |  {complete}"
         )
+        if self.slave_layout.isChecked():
+            arrays = {
+                name: image[SLAVE_DISPLAY_ROWS] if slave_layout_applies(metadata, image) else image
+                for name, image in arrays.items()
+            }
         tab = self.viewer_tabs.currentIndex()
         receiver = int(self.receiver.currentText())
         view_key = (receiver, tab)
