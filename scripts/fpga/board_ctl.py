@@ -12,6 +12,8 @@ ops (applied in order):
   read:ADDR           raw read
   write:ADDR:VALUE    raw write
   mask:VALUE          tile disable mask 0x0420 (bit i = tile i ignored)
+  coarse:N            coarse align: drop N samples (0-8191) on all tiles at the next frame boundary, then
+                      frame 0 (0x0429 + 0x0426 bit 2); RELATIVE (repeat = shift again); restarts frame numbering
   restart             synchronized deskew FIFO restart of all tiles (0x0426 bit 0, keeps auto_restart)
   link:on|off|sync|clear   master/slave frame link 0x042A (on/off = master drives the line,
                       sync = slave loads the master frame number, clear = reset counters)
@@ -82,6 +84,22 @@ def run(host, ops):
             c = access(sock, host, 0x0426)
             access(sock, host, 0x0426, (c & 0x2) | 0x1)
             results.append(c >> 16)
+        elif name == "coarse":
+            n = int(arg, 0)
+            if not 0 <= n <= 8191:
+                raise ValueError("coarse must be 0-8191 samples")
+            c = access(sock, host, 0x0426)
+            access(sock, host, 0x0429, n)
+            access(sock, host, 0x0426, (c & 0x2) | 0x4)
+            deadline = time.monotonic() + 5
+            while True:  # busy bit 10 until the drop is done; done bit 11
+                c = access(sock, host, 0x0426)
+                if not c >> 10 & 1 and c >> 11 & 1:
+                    break
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"coarse not done after 5 s (0x0426 = {c:#010x})")
+                time.sleep(0.05)
+            results.append(c)
         elif name == "link":
             c = access(sock, host, 0x042A)
             value = {"on": 1, "off": 0, "sync": (c & 1) | 0x2, "clear": (c & 1) | 0x4}[arg]
