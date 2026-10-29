@@ -162,10 +162,14 @@ class ControlWorker(QtCore.QObject):
 
 
 class Badge(QtWidgets.QLabel):
-    def set_state(self, text: str, good: bool) -> None:
+    def set_state(self, text: str, good: bool | None) -> None:
+        """good: True green, False red, None amber (transition in progress)."""
         self.setText(text)
-        color = "#17735b" if good else "#a13c2f"
-        background = "#dff4ec" if good else "#fae5df"
+        color, background = {
+            True: ("#17735b", "#dff4ec"),
+            False: ("#a13c2f", "#fae5df"),
+            None: ("#8a5a00", "#fbefd5"),
+        }[good]
         self.setStyleSheet(
             f"color:{color}; background:{background}; border-radius:9px;"
             "padding:4px 9px; font-weight:600;"
@@ -281,6 +285,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.restart_after_stage = False
         self.control_poll_pending = False
         self.next_control_poll_at = 0.0
+        # Lifecycle command sent but not yet reflected by the supervisor: (verb, sent at).
+        self.lifecycle_request: tuple[str, float] | None = None
         self._build_ui(stream_endpoint, control_endpoint)
         self._start_workers(stream_endpoint, control_endpoint, topic)
         self.render_timer: QtCore.QTimer | None = None
@@ -998,10 +1004,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.control_worker.status.connect(self.on_control_status)
         self.control_thread.start()
 
+    LIFECYCLE_VERBS = {
+        "start_acquisition": "START",
+        "restart": "RESTART",
+        "stop_acquisition": "STOP",
+    }
+
     def send_control(self, tag: str, request: dict) -> None:
+        verb = self.LIFECYCLE_VERBS.get(request.get("command", ""))
+        if verb:
+            self.lifecycle_request = (verb, time.monotonic())
+            self.acquisition_state.set_state(f"{verb} REQUESTED", None)
+            self.start_acquisition_button.setEnabled(False)
         self.control_request.emit(tag, request)
 
     def poll_control(self, initial: bool = False) -> None:
+        if self.lifecycle_request is not None:
+            self._show_lifecycle(getattr(self, "last_lifecycle", ""), False, fresh=False)
         if self.control_poll_pending or time.monotonic() < self.next_control_poll_at:
             return
         self.control_poll_pending = True
@@ -1879,6 +1898,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if tag.startswith("dark_") and not response.get("ok"):
             self._dark_finish(f"Failed: RX rejected {tag}: {response.get('error')}", error=True)
         if not response.get("ok"):
+            if tag in {"start_acquisition", "restart", "stop_acquisition"}:
+                self.lifecycle_request = None
+                self.acquisition_state.set_state(f"{tag.upper()} REJECTED", False)
             if tag in {"initial", "poll"}:
                 # Avoid opening a fresh SSH forwarding channel every second
                 # while the DAQ control endpoint is not listening.
@@ -1914,6 +1936,41 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Acquisition stopping; supervisor remains online", 5000
             )
 
+    def _show_lifecycle(self, lifecycle: str, running: bool, fresh: bool = True) -> None:
+        """Badge with an amber in-between state from the click until the supervisor settles.
+
+        The RX child takes tens of seconds (DPDK, NIC, GPU setup) between "start" and
+        "running"; replies that predate the request can still report the old state.
+        """
+        request = self.lifecycle_request
+        if request is None:
+            self.acquisition_state.set_state(lifecycle.upper(), running)
+            return
+        verb, sent = request
+        elapsed = time.monotonic() - sent
+        if not fresh:  # 1 s tick while polls are slow: only advance the clock
+            if lifecycle in {"starting", "restarting", "stopping"}:
+                self.acquisition_state.set_state(f"{lifecycle.upper()}... {elapsed:.0f} s", None)
+            else:
+                self.acquisition_state.set_state(f"{verb} REQUESTED... {elapsed:.0f} s", None)
+            return
+        settled = {"STOP": {"stopped", "error"}}.get(verb, {"running", "error"})
+        if verb == "RESTART" and lifecycle == "running" and elapsed < 5:
+            settled = set()  # the old child may still answer for a moment
+        if lifecycle in settled and (elapsed > 1.5 or lifecycle != "error"):
+            self.lifecycle_request = None
+            self.acquisition_state.set_state(
+                lifecycle.upper() + (f" after {elapsed:.0f} s" if lifecycle == "error" else ""),
+                running,
+            )
+        elif elapsed > 300:
+            self.lifecycle_request = None
+            self.acquisition_state.set_state(f"{lifecycle.upper()} (no change after 5 min)", False)
+        elif lifecycle in {"starting", "restarting", "stopping"}:
+            self.acquisition_state.set_state(f"{lifecycle.upper()}... {elapsed:.0f} s", None)
+        else:
+            self.acquisition_state.set_state(f"{verb} REQUESTED... {elapsed:.0f} s", None)
+
     def update_state(self, state: dict, populate: bool) -> None:
         self._update_instrument(state.get("instrument", {}))
         burst, thinned = state["burst_writer"], state["thinned_stream"]
@@ -1930,9 +1987,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.supervised = supervised
         was_running = self.acquisition_running
         self.acquisition_running = running
-        self.acquisition_state.set_state(lifecycle.upper(), running)
+        self.last_lifecycle = lifecycle
+        self._show_lifecycle(lifecycle, running)
         self.start_acquisition_button.setEnabled(
-            supervised and lifecycle in {"stopped", "error"}
+            supervised and lifecycle in {"stopped", "error"} and self.lifecycle_request is None
         )
         self.stop_acquisition_button.setEnabled(
             supervised and lifecycle in {"starting", "running"}
