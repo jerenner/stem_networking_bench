@@ -69,6 +69,23 @@ def _slave_display_rows() -> np.ndarray:
 SLAVE_DISPLAY_ROWS = _slave_display_rows()
 
 
+def _load_column_maps() -> dict[str, np.ndarray]:
+    """Display-only CORE column remaps from sensor_column_map.json (display col -> receiver col)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensor_column_map.json")
+    try:
+        with open(path) as handle:
+            h1 = np.array(json.load(handle)["H1"])
+    except (OSError, ValueError, KeyError):
+        return {}
+    if sorted(h1.tolist()) != list(range(3840)):
+        return {}
+    h2 = np.concatenate([h1[:768], h1[768:][::-1]])
+    return {"H1": h1, "H2": h2}
+
+
+COLUMN_MAPS = _load_column_maps()
+
+
 def slave_layout_applies(metadata: dict, image: np.ndarray) -> bool:
     return (
         metadata.get("assembly_mode") == "fpga_tiles"
@@ -449,6 +466,15 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.slave_layout.toggled.connect(self.refresh_view)
         tools.addWidget(self.slave_layout)
+        tools.addWidget(QtWidgets.QLabel("Column map"))
+        self.column_map = combo(["Off"] + sorted(COLUMN_MAPS))
+        self.column_map.setToolTip(
+            "Display only: reorder the CORE columns by JESD lane (64 columns) as measured from a "
+            "light line (sensor_column_map.json). H1 and H2 are left-right mirror images; masked "
+            "lanes are placed by guess. Files and dark subtraction are unchanged."
+        )
+        self.column_map.currentIndexChanged.connect(self.refresh_view)
+        tools.addWidget(self.column_map)
         layout.addLayout(tools)
 
         self.viewer_tabs = QtWidgets.QTabWidget()
@@ -1142,6 +1168,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.slave_layout.isChecked():
             arrays = {
                 name: image[SLAVE_DISPLAY_ROWS] if slave_layout_applies(metadata, image) else image
+                for name, image in arrays.items()
+            }
+        columns = COLUMN_MAPS.get(self.column_map.currentText())
+        if columns is not None and metadata.get("assembly_mode") == "fpga_tiles":
+            arrays = {
+                name: image[:, columns] if image.ndim == 2 and image.shape[1] == len(columns) else image
                 for name, image in arrays.items()
             }
         tab = self.viewer_tabs.currentIndex()
