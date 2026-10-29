@@ -10,6 +10,10 @@ is available, i.e. its non-zero pixel fraction equals the best frame's (within -
 with the most complete frames is averaged (mean, temporal stddev, blinker repair as in make_dark_frame); the
 other burst, if any, is used as an independent check (residual after subtraction).
 
+Row orientation: native FPGA bursts are already placed by RX (top imaging and bottom reference rows reversed)
+and tagged flip_top_imaging_rows / flip_bottom_reference_rows. The tags are copied to every output dataset, as in
+make_dark_frame; the frames are never flipped again. All bursts must carry the same tags.
+
 Output: <archive-dir>/dark_<stamp>.h5 (same datasets as make_dark_frame: /processed, /raw_dark_mean,
 /dark_stddev, /blinker_mask, /valid_pixel_mask, plus provenance attributes), one line appended to
 <archive-dir>/index.jsonl, and a JSON summary on the last stdout line for the GUI.
@@ -37,6 +41,25 @@ def frame_coverage(dataset, chunk: int = 16):
         block = dataset[i:i + chunk]
         cov[i:i + len(block)] = (block != 0).mean(axis=(1, 2))
     return cov
+
+
+ROW_FLIP_KEYS = ("flip_top_imaging_rows", "flip_bottom_reference_rows")
+
+
+def read_row_flips(dataset) -> tuple[bool, bool]:
+    """Same rules as make_dark_frame: both tags or none (= unflipped), each a scalar 0 or 1."""
+    import numpy as np
+
+    present = [key in dataset.attrs for key in ROW_FLIP_KEYS]
+    if any(present) and not all(present):
+        raise ValueError(f"{dataset.file.filename}: needs both row-orientation attributes")
+    flips = []
+    for key in ROW_FLIP_KEYS:
+        value = np.asarray(dataset.attrs.get(key, 0))
+        if value.size != 1 or value.item() not in (0, 1):
+            raise ValueError(f"{dataset.file.filename}: {key} must be a scalar 0 or 1")
+        flips.append(bool(value.item()))
+    return flips[0], flips[1]
 
 
 def main() -> None:
@@ -70,12 +93,19 @@ def main() -> None:
     for p in paths:
         with h5py.File(p, "r") as f:
             ds = f[o.dataset]
+            try:
+                row_flips = read_row_flips(ds)
+            except ValueError as error:
+                fail(str(error))
             cov = frame_coverage(ds)
             best = float(cov.max())
             sel = np.flatnonzero(cov >= best - o.coverage_tolerance) if best > 0 else np.array([], dtype=int)
             bursts.append({"path": p, "coverage": best, "frames": sel, "n": int(ds.shape[0]),
                            "first_frame": int(ds.attrs.get("first_frame", -1)),
-                           "receiver_id": int(ds.attrs.get("receiver_id", -1))})
+                           "receiver_id": int(ds.attrs.get("receiver_id", -1)), "row_flips": row_flips})
+    if len({b["row_flips"] for b in bursts}) > 1:
+        fail("bursts disagree on row orientation: " + ", ".join(
+            f"{os.path.basename(b['path'])} {b['row_flips']}" for b in bursts))
     src = max(bursts, key=lambda b: len(b["frames"]))
     if len(src["frames"]) < o.min_frames:
         fail("not enough complete frames: " + ", ".join(
@@ -121,7 +151,7 @@ def main() -> None:
     write_dark_frame(out, "/processed", dark, mean, std, blinkers, valid, n, Path(src["path"]), o.dataset,
                      int(src["frames"][0]), shape, o.blinker_std_threshold, o.repair_neighbors, o.edge_rows,
                      repaired, unrepaired, "/dark_stddev", "/blinker_mask", "/valid_pixel_mask", "/raw_dark_mean",
-                     "gzip")
+                     "gzip", row_flips=src["row_flips"])
     summary = {
         "ok": True, "stamp": o.stamp, "host": socket.gethostname(), "host_path": str(out),
         "container_path": f"{o.container_dir.rstrip('/')}/{out.name}", "note": o.note,
@@ -129,7 +159,8 @@ def main() -> None:
         "source_burst": os.path.basename(src["path"]), "receiver_id": src["receiver_id"],
         "first_frame": src["first_frame"], "frames_used": n, "frames_in_burst": src["n"],
         "frame_indices_skipped": [int(i) for i in sorted(set(range(src["n"])) - set(src["frames"].tolist()))][:32],
-        "coverage": src["coverage"], "blinker_pixels": int(blinkers.sum()), **qc,
+        "coverage": src["coverage"], "blinker_pixels": int(blinkers.sum()),
+        "flip_top_imaging_rows": int(src["row_flips"][0]), "flip_bottom_reference_rows": int(src["row_flips"][1]), **qc,
         "bursts": [{"file": os.path.basename(b["path"]), "complete_frames": len(b["frames"]), "frames": b["n"],
                     "coverage": b["coverage"], "first_frame": b["first_frame"]} for b in bursts],
     }
