@@ -1427,11 +1427,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _daq_server(self, command: str, wait: int) -> None:
         host = self.board_options["daq_server"]
-        run = self._board_ssh(
-            host,
-            f"echo {shlex.quote(command)} | nc -q {wait} localhost 42003",
-            timeout=wait + 60,
-        )
+        shell = f"echo {shlex.quote(command)} | nc -q {wait} localhost 42003"
+        if host in ("", "localhost"):
+            run = subprocess.run(
+                ["bash", "-c", shell], capture_output=True, text=True, timeout=wait + 60
+            )
+        else:
+            run = self._board_ssh(host, shell, timeout=wait + 60)
         if run.returncode != 0:
             raise RuntimeError(f"DAQ server '{command}' failed: {run.stderr.strip()[-200:]}")
 
@@ -2192,8 +2194,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--daq-server-host",
-        default="nersc_testbed",
-        help="SSH host running the camera DAQ server (localhost:42003) for ADC resync",
+        default="localhost",
+        help="host running the camera DAQ server stem4d_server (port 42003) for ADC resync "
+        "and thermallimit; localhost = this machine (mothership2), else reached over SSH",
     )
     parser.add_argument(
         "--no-board-control", action="store_true", help="disable the FPGA boards tab"
