@@ -17,6 +17,18 @@ Run on the RX host from the repository root:
    run marks the end of the pattern row: pattern start = that sample - one row (CORE 16, ZLP 4 samples).
    In the data stream the pattern comes first on BOTH boards, so the target is sample 0; the report gives the
    offset from it (signed, mod 8192 for CORE, mod 2048 for ZLP) and the coarse value that would cancel it.
+6. Pattern-row signature (--deskew, the method for fine alignment): the pattern row is 4 columns high / 4 low.
+   CORE (16 columns per channel): each channel's stream holds +4 -4 +4 -4 over the 16 samples of the row. A plain
+   correlation also fires on the large steps into the meta/BLR rows, so the score at t uses the 4-sample block
+   means B0..B3 from t and requires a full alternation starting HIGH (the row starts with its 4 high columns, which
+   also rejects "last imaging row, H, L, H" 4 samples early): min(B0-B1, B2-B1, B2-B3) when all three are positive,
+   else 0; summed over the 8 channels, best sample = pattern start.
+   ZLP (4 columns per channel): neighbouring channels alternate high/low -> correlate the even-minus-odd channel
+   difference with a 4-sample box. Only full overlap reaches the peak, so the position is sample-exact; the ratio
+   to the runner-up (outside +-2 samples) is the confidence. Proposed deskew per link (deskew d moves a link EARLIER by
+   d samples, measured 2026-10-29): intrinsic offset = offset + d_now (the link at deskew 0); m = most negative
+   intrinsic offset of the board; d_new = intrinsic - m (smallest values that line all links up at m); then a
+   board coarse of (8192 + m) mod 8192 moves every link to 0.
 """
 from __future__ import annotations
 
@@ -74,6 +86,90 @@ def pattern_start(half_frame: np.ndarray, per: int, low_rows: int = 20):
     return None, float(hi - lo)
 
 
+CORE_TEMPLATE = np.repeat([1.0, -1.0, 1.0, -1.0], 4)
+ZLP_TEMPLATE = np.ones(4)
+
+
+def correlate(x: np.ndarray, template: np.ndarray) -> np.ndarray:
+    """Correlation of x (cyclic, one frame) with template starting at every sample."""
+    n = len(x)
+    xx = np.concatenate([x, x[:len(template) - 1]])
+    return np.array([xx[t:t + len(template)] @ template for t in range(n)])
+
+
+def alternation_score(x: np.ndarray) -> np.ndarray:
+    """Per start sample: smallest of the 3 alternating 4-sample block-mean differences (0 if not alternating)."""
+    n = len(x)
+    xx = np.concatenate([x, x[:16]])
+    block = np.convolve(xx, np.ones(4) / 4, mode="valid")[:n + 12]  # block[t] = mean x[t..t+3]
+    d1 = block[0:n] - block[4:n + 4]
+    d2 = block[4:n + 4] - block[8:n + 8]
+    d3 = block[8:n + 8] - block[12:n + 12]
+    high_first = (d1 > 0) & (d2 < 0) & (d3 > 0)
+    return np.where(high_first, np.minimum(np.minimum(d1, -d2), d3), 0.0)
+
+
+def pattern_position(half_frame: np.ndarray, per: int):
+    """(start sample, sign, confidence) of the pattern row in one link block; per = columns per channel (16 or 4)."""
+    ch = channel_streams(half_frame, per)
+    ch = ch - np.median(ch, axis=1, keepdims=True)
+    if per == 16:
+        score = np.sum([alternation_score(c) for c in ch], axis=0)
+        sign = None
+    else:
+        diff = ch[0::2].mean(axis=0) - ch[1::2].mean(axis=0)
+        corr = correlate(diff, ZLP_TEMPLATE)
+        score = np.abs(corr)
+    best = int(np.argmax(score))
+    if per != 16:
+        sign = "even-high" if corr[best] > 0 else "odd-high"
+    n = len(score)
+    far = np.ones(n, bool)
+    far[[(best + k) % n for k in range(-2, 3)]] = False
+    return best, sign, float(score[best] / (score[far].max() + 1e-9))
+
+
+def link_blocks(frame: np.ndarray, half: int):
+    h = frame[half * HALF:(half + 1) * HALF]
+    for link in range(30):
+        if link < 6:
+            block = h[:, link * 32:(link + 1) * 32]  # read pass 0 (all 4 passes carry the same data)
+            per, period = 4, 2048
+        else:
+            block = h[:, ZLP_COLS + (link - 6) * 128:ZLP_COLS + (link - 5) * 128]
+            per, period = 16, 8192
+        if block.any():
+            yield link, block, per, period
+
+
+def report_deskew(frame: np.ndarray, deskew_now: dict | None, min_confidence: float) -> None:
+    for half, board in ((0, "master"), (1, "slave")):
+        rows = []
+        for link, block, per, period in link_blocks(frame, half):
+            start, sign, conf = pattern_position(block, per)
+            edge, _ = pattern_start(block, per)
+            rows.append((link, signed(start, period), sign, conf,
+                         None if edge is None else signed(edge, period)))
+        ok = [r for r in rows if r[3] >= min_confidence]
+        print(f"{board}: pattern-row positions (offset from sample 0; confidence = peak / runner-up; edge = BLR cross-check)")
+        for link, off, sign, conf, edge in rows:
+            kind = "ZLP " if link < 6 else "CORE"
+            flag = "" if conf >= min_confidence else "  LOW CONFIDENCE - not used"
+            print(f"   {kind} l{link:02d}: {off:+4d}  conf {conf:4.2f}  edge {edge if edge is not None else '-':>4}"
+                  f"{'  ' + sign if sign else ''}{flag}")
+        if not ok:
+            continue
+        now = deskew_now[board] if deskew_now is not None else [0] * 30
+        intrinsic = {r[0]: r[1] + now[r[0]] for r in ok}
+        m = min(intrinsic.values())
+        print(f"   most negative intrinsic offset {m:+d} -> after deskew, board coarse {(8192 + m) % 8192}")
+        if deskew_now is not None:
+            new = {link: v - m for link, v in intrinsic.items()}
+            bad = {l: d for l, d in new.items() if not 0 <= d <= 63}
+            print("   proposed deskew (now -> new): " + " ".join(
+                f"l{l}:{deskew_now[board][l]}->{d}" for l, d in sorted(new.items())) + (f"  OUT OF RANGE {bad}" if bad else ""))
+
+
 def signed(v: int, period: int) -> int:
     v %= period
     return v - period if v > period // 2 else v
@@ -110,6 +206,9 @@ def main() -> None:
     ap.add_argument("--dataset", default="/frames")
     ap.add_argument("--frames", type=int, default=32)
     ap.add_argument("--rows", action="store_true", help="also print the per-block row scores (exploratory)")
+    ap.add_argument("--deskew", action="store_true", help="pattern-row signature per link + proposed fine deskew")
+    ap.add_argument("--deskew-now", help="current deskew as JSON {\"master\": [30 values], \"slave\": [30 values]}")
+    ap.add_argument("--min-confidence", type=float, default=1.5)
     o = ap.parse_args()
     with h5py.File(o.burst, "r") as f:
         ds = f[o.dataset]
@@ -121,6 +220,11 @@ def main() -> None:
     print(f"{o.burst}: first_frame {first}, {len(sel)} complete frames averaged, coverage {cov.max():.3f}, "
           f"flips undone {flips}")
     frame = unflip(mean, flips)
+    if o.deskew:
+        import json
+
+        report_deskew(frame, json.loads(o.deskew_now) if o.deskew_now else None, o.min_confidence)
+        return
     report_starts(frame)
     if not o.rows:
         return
