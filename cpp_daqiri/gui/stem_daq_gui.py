@@ -187,6 +187,19 @@ class DetectorImageView(pg.PlotWidget):
         self.setLabel("left", "Detector row")
         self.showGrid(x=True, y=True, alpha=0.12)
         self.getViewBox().invertY(True)
+        self.limited_shape: tuple[int, ...] | None = None
+
+    def _limit_view(self, shape: tuple[int, ...]) -> None:
+        # Zoom out at most to 2x the frame in each dimension, frame centered,
+        # so the view can't get lost far from the image.
+        if shape == self.limited_shape:
+            return
+        self.limited_shape = shape
+        rows, cols = shape[0], shape[1]
+        self.getViewBox().setLimits(
+            xMin=-cols / 2, xMax=1.5 * cols, maxXRange=2 * cols,
+            yMin=-rows / 2, yMax=1.5 * rows, maxYRange=2 * rows,
+        )
 
     def set_image(
         self,
@@ -194,6 +207,7 @@ class DetectorImageView(pg.PlotWidget):
         levels: tuple[float, float] | None,
         auto_range: bool,
     ) -> None:
+        self._limit_view(image.shape)
         self.image_item.setImage(image, autoLevels=False, levels=levels)
         if auto_range:
             self.getViewBox().autoRange()
