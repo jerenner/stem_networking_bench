@@ -7,6 +7,8 @@ import argparse
 import json
 import os
 import queue
+import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -221,6 +223,7 @@ class Product:
 
 class MainWindow(QtWidgets.QMainWindow):
     control_request = QtCore.Signal(str, object)
+    dark_result = QtCore.Signal(object)
 
     def __init__(
         self,
@@ -229,9 +232,14 @@ class MainWindow(QtWidgets.QMainWindow):
         topic: str,
         max_render_hz: float,
         controls_only: bool = False,
+        dark_options: dict | None = None,
     ):
         super().__init__()
         self.controls_only = controls_only
+        # "Take dark": raw burst -> dark built and archived on the RX host over SSH -> RX restart with it.
+        self.dark_options = dark_options or {}
+        self.dark_job: dict | None = None
+        self.dark_result.connect(self.on_dark_result)
         self.setWindowTitle(
             "STEM DAQ Control" if controls_only else "STEM DAQ Console"
         )
@@ -533,6 +541,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.thin_apply.clicked.connect(self.apply_thinned)
         form.addRow(self.thin_apply)
         layout.addWidget(thinned)
+
+        dark = QtWidgets.QGroupBox("Dark frame")
+        form = QtWidgets.QFormLayout(dark)
+        self.dark_active = QtWidgets.QLabel("unknown")
+        self.dark_active.setWordWrap(True)
+        form.addRow("Active dark", self.dark_active)
+        self.dark_note = add_row(form, "Note", QtWidgets.QLineEdit())
+        self.dark_note.setPlaceholderText("optional, stored with the dark")
+        self.dark_keep_raw = add_row(form, "Keep raw bursts", QtWidgets.QCheckBox())
+        self.dark_keep_raw.setToolTip(
+            "Keep the two raw 128-frame bursts (~1 GB each) next to the archived dark."
+        )
+        self.dark_button = QtWidgets.QPushButton("Take dark")
+        self.dark_button.setToolTip(
+            "Capture one raw bucket per receiver, build a timestamped dark in the archive "
+            "on the RX host, then offer to restart RX with it. Camera must be dark; do not "
+            "restart, resync or re-align the FPGA boards between the dark and the data."
+        )
+        self.dark_button.clicked.connect(self.take_dark)
+        form.addRow(self.dark_button)
+        self.dark_status = QtWidgets.QLabel("Idle")
+        self.dark_status.setWordWrap(True)
+        self.dark_status.setTextInteractionFlags(
+            QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        form.addRow("Status", self.dark_status)
+        layout.addWidget(dark)
 
         burst = QtWidgets.QGroupBox("Controlled burst capture")
         form = QtWidgets.QFormLayout(burst)
@@ -927,6 +962,198 @@ class MainWindow(QtWidgets.QMainWindow):
             {"command": "set_runtime", "burst_writer": {"action": action}},
         )
 
+    # ---- Take dark ---------------------------------------------------------
+    # capturing: one raw bucket per receiver into <archive>/raw  ->  building: the
+    # RX host averages the complete frames into <archive>/dark_<stamp>.h5  ->  the
+    # user confirms  ->  stage processor.dark_frame_path and restart the RX child.
+    BURST_KEYS = (
+        "processing_stage",
+        "filepath_template",
+        "dataset_name",
+        "buckets_per_capture",
+        "capture_count",
+        "rearm_after_write",
+        "strict_complete",
+        "threshold",
+    )
+
+    def take_dark(self) -> None:
+        state = getattr(self, "last_state", None)
+        if self.dark_job is not None or not state:
+            return
+        burst = state["burst_writer"]
+        if not self.acquisition_running or not burst.get("capability_enabled", True):
+            QtWidgets.QMessageBox.warning(
+                self, "Take dark", "Acquisition must be running with the burst writer allocated."
+            )
+            return
+        if burst.get("armed") or burst.get("busy"):
+            QtWidgets.QMessageBox.warning(
+                self, "Take dark", "A burst is armed or being written; wait or disarm it first."
+            )
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Take dark",
+            "Is the camera dark (no beam)?\n\nA dark is only valid while the FPGA boards are "
+            "not restarted, resynced or re-aligned between the dark and the data.",
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        container_dir = self.dark_options["container_dir"].rstrip("/")
+        self.dark_job = {
+            "stage": "capturing",
+            "stamp": stamp,
+            "started": time.monotonic(),
+            "baseline": int(burst["stats"]["captures_written"]),
+            "receivers": int(state.get("effective_config", {}).get("num_receivers", 2)),
+            "saved_burst": {key: burst[key] for key in self.BURST_KEYS if key in burst},
+        }
+        self.dark_button.setEnabled(False)
+        self._dark_status(f"Capturing raw bursts ({stamp})")
+        self.send_control(
+            "dark_arm",
+            {
+                "command": "set_runtime",
+                "burst_writer": {
+                    "action": "arm",
+                    "processing_stage": "raw",
+                    "filepath_template": (
+                        f"{container_dir}/raw/dark_{stamp}_rx{{receiver}}_{{capture}}_{{stage}}.h5"
+                    ),
+                    "buckets_per_capture": 1,
+                    "capture_count": 1,
+                    "rearm_after_write": False,
+                    "strict_complete": False,
+                },
+            },
+        )
+
+    def _dark_status(self, text: str, error: bool = False) -> None:
+        self.dark_status.setText(text)
+        self.dark_status.setStyleSheet("color:#a13c2f;" if error else "")
+
+    def _dark_finish(self, text: str, error: bool = False) -> None:
+        job, self.dark_job = self.dark_job, None
+        if job is not None and job["stage"] == "capturing":
+            self._dark_restore_burst(job, abort=True)
+        self.dark_button.setEnabled(True)
+        self._dark_status(text, error)
+
+    def _dark_restore_burst(self, job: dict, abort: bool = False) -> None:
+        # Settings are accepted only while the burst writer is idle: abort first.
+        if abort:
+            self.send_control(
+                "dark_abort", {"command": "set_runtime", "burst_writer": {"action": "abort"}}
+            )
+        self.send_control(
+            "dark_restore",
+            {"command": "set_runtime", "burst_writer": dict(job["saved_burst"])},
+        )
+
+    def _dark_on_state(self, tag: str, state: dict) -> None:
+        if "burst_writer" not in state:
+            return
+        self.last_state = state
+        processor = state.get("effective_config", {}).get("processor", {})
+        if processor:
+            path = processor.get("dark_frame_path") or "none"
+            on = processor.get("subtract_dark_frame", False)
+            self.dark_active.setText(f"{path} ({'subtracting' if on else 'NOT subtracting'})")
+        job = self.dark_job
+        if tag == "dark_stage" and job is not None and job["stage"] == "loading":
+            self.send_control("restart", {"command": "restart"})
+            self._dark_finish(
+                f"Loaded {job['container_path']}; RX restarting (about 1 min)"
+            )
+            return
+        if job is None or job["stage"] != "capturing":
+            return
+        burst = state["burst_writer"]
+        written = int(burst["stats"]["captures_written"]) - job["baseline"]
+        if written >= job["receivers"] and not burst.get("armed") and not burst.get("busy"):
+            job["stage"] = "building"
+            self._dark_restore_burst(job)
+            self._dark_status(f"Building dark {job['stamp']} on {self.dark_options['host']}")
+            threading.Thread(target=self._run_dark_helper, args=(job,), daemon=True).start()
+        elif time.monotonic() - job["started"] > 90:
+            self._dark_finish(
+                f"Failed: only {written}/{job['receivers']} bursts written in 90 s", error=True
+            )
+
+    def _run_dark_helper(self, job: dict) -> None:
+        o = self.dark_options
+        archive = o["archive_dir"].rstrip("/")
+        pattern = f"{archive}/raw/dark_{job['stamp']}_rx*_raw.h5"
+        cmd = (
+            f"cd {o['repo']} && python3 -m scripts.dark.take_dark_from_bursts"
+            f" --bursts {shlex.quote(pattern)}"
+            f" --archive-dir {archive} --container-dir {shlex.quote(o['container_dir'])}"
+            f" --stamp {job['stamp']} --note {shlex.quote(self.dark_note.text())}"
+            + ("" if self.dark_keep_raw.isChecked() else " --delete-bursts")
+        )
+        try:
+            run = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o["host"], cmd],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            lines = run.stdout.strip().splitlines()
+            result = json.loads(lines[-1]) if lines else {
+                "ok": False, "error": run.stderr.strip()[-400:] or "no output"
+            }
+        except Exception as error:  # pragma: no cover - environment dependent
+            result = {"ok": False, "error": str(error)}
+        self.dark_result.emit(result)
+
+    @QtCore.Slot(object)
+    def on_dark_result(self, result: dict) -> None:
+        job = self.dark_job
+        if job is None:
+            return
+        if not result.get("ok"):
+            self._dark_finish(f"Failed: {result.get('error')}", error=True)
+            return
+        summary = (
+            f"{result['container_path']}\n"
+            f"{result['frames_used']}/{result['frames_in_burst']} complete frames from "
+            f"{result['source_burst']}, coverage {result['coverage']:.3f}\n"
+            f"noise median {result['noise_median']:.2f}, p99 {result['noise_p99']:.1f}; "
+            f"blinkers {result['blinker_pixels']}"
+        )
+        if "residual_median" in result:
+            summary += (
+                f"\ncheck vs {result['check_burst']}: residual {result['residual_median']:+.2f}"
+                f" +- {result['residual_noise']:.2f}"
+            )
+        job["container_path"] = result["container_path"]
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Load new dark?",
+            f"Dark {job['stamp']} archived:\n\n{summary}\n\n"
+            "Restart RX now with this dark? (about 1 min without data)",
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            self._dark_finish(f"Archived, not loaded:\n{summary}")
+            return
+        job["stage"] = "loading"
+        self._dark_status(f"Loading:\n{summary}")
+        self.send_control(
+            "dark_stage",
+            {
+                "command": "stage_restart",
+                "updates": {
+                    "processor": {
+                        "subtract_dark_frame": True,
+                        "dark_frame_path": result["container_path"],
+                        "dark_frame_dataset": "/processed",
+                    }
+                },
+            },
+        )
+
     def stop_acquisition(self) -> None:
         answer = QtWidgets.QMessageBox.question(
             self,
@@ -1052,6 +1279,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_control_response(self, tag: str, response: dict) -> None:
         if tag in {"initial", "poll"}:
             self.control_poll_pending = False
+        if tag.startswith("dark_") and not response.get("ok"):
+            self._dark_finish(f"Failed: RX rejected {tag}: {response.get('error')}", error=True)
         if not response.get("ok"):
             if tag in {"initial", "poll"}:
                 # Avoid opening a fresh SSH forwarding channel every second
@@ -1065,6 +1294,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if tag in {"initial", "poll"}:
             self.next_control_poll_at = time.monotonic() + 1.0
         self.update_state(response, populate=not self.initialized_from_state or tag != "poll")
+        self._dark_on_state(tag, response)
         if tag == "stage_and_restart" and self.restart_after_stage:
             self.restart_after_stage = False
             answer = QtWidgets.QMessageBox.question(
@@ -1337,6 +1567,24 @@ def parse_args() -> argparse.Namespace:
             "data stream"
         ),
     )
+    parser.add_argument(
+        "--dark-host", default="igx-daq2", help="SSH host of the RX for Take dark"
+    )
+    parser.add_argument(
+        "--dark-repo",
+        default="~/claude_work/stem_networking_bench",
+        help="checkout on the RX host holding scripts/dark/take_dark_from_bursts.py",
+    )
+    parser.add_argument(
+        "--dark-archive-dir",
+        default="~/jrenner/stem_daqiri_run/bursts/darks",
+        help="dark archive on the RX host (must be the container's --dark-container-dir)",
+    )
+    parser.add_argument(
+        "--dark-container-dir",
+        default="/data/darks",
+        help="the dark archive as mounted inside the RX container",
+    )
     args = parser.parse_args()
     if args.max_render_hz <= 0:
         parser.error("--max-render-hz must be greater than zero")
@@ -1354,6 +1602,12 @@ def main() -> None:
         args.topic,
         args.max_render_hz,
         args.controls_only,
+        {
+            "host": args.dark_host,
+            "repo": args.dark_repo,
+            "archive_dir": args.dark_archive_dir,
+            "container_dir": args.dark_container_dir,
+        },
     )
     window.show()
     raise SystemExit(app.exec())
