@@ -108,6 +108,25 @@ def _signed(value: int, period: int) -> int:
     return value - period if value > period // 2 else value
 
 
+def operation_text(operation: dict) -> str:
+    """One line for the instrument operation: progress while running, failed steps afterwards."""
+    name, state = operation.get("name", ""), operation.get("state", "idle")
+    if not name:
+        return "No instrument operation"
+    if state == "running":
+        total = operation.get("total_steps") or 0
+        done = operation.get("completed_steps", 0)
+        return "{}: running, step {}/{}: {}".format(name, min(done + 1, total) if total else done + 1,
+                                                  total or "?", operation.get("step", ""))
+    text = "{}: {}".format(name, state)
+    failed = [step["name"] for step in operation.get("steps", []) if not step.get("ok", True)]
+    if failed:
+        text += " (failed steps: {})".format(", ".join(failed[:4]) + (" ..." if len(failed) > 4 else ""))
+    if operation.get("error"):
+        text += "\n" + operation["error"]
+    return text
+
+
 def plan_alignment(
     rows: list[dict],
     deskew_now: list[int],
@@ -596,6 +615,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.instrument_operation.setWordWrap(True)
         self.instrument_operation.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         layout.addWidget(self.instrument_operation)
+
+        # DoEELS camera control (instrument service doeels_hardware / doeels_dryrun); hidden for read-only services.
+        self.camera_control = QtWidgets.QGroupBox("Camera control")
+        control_layout = QtWidgets.QGridLayout(self.camera_control)
+        self.camera_state_label = QtWidgets.QLabel("")
+        self.camera_state_label.setWordWrap(True)
+        control_layout.addWidget(self.camera_state_label, 0, 0, 1, 2)
+        self.camera_buttons = {}
+        for row, column, command, title in (
+            (1, 0, "camera.power_up", "Power up camera"),
+            (1, 1, "detector.resync", "ADC resync"),
+            (2, 0, "camera.power_down", "Power down camera"),
+        ):
+            button = QtWidgets.QPushButton(title)
+            button.setObjectName("danger")
+            button.clicked.connect(lambda _checked=False, c=command: self.camera_operation(c))
+            control_layout.addWidget(button, row, column)
+            self.camera_buttons[command] = button
+        self.camera_abort_button = QtWidgets.QPushButton("Abort (between steps)")
+        self.camera_abort_button.setObjectName("secondary")
+        self.camera_abort_button.clicked.connect(
+            lambda: self.send_control("instrument_abort", {"command": "operation.abort"})
+        )
+        control_layout.addWidget(self.camera_abort_button, 2, 1)
+        self.camera_control.hide()
+        layout.addWidget(self.camera_control)
+
         pages = QtWidgets.QTabWidget()
         self.instrument_read_buttons = {}
         self.instrument_read_status = {}
@@ -631,8 +677,7 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(pages, 1)
         note = QtWidgets.QLabel(
             "Temperatures use the camera's Q/B/HS labels (board/head probes). "
-            "Link flags are latched; reading them does not clear status or reset links. "
-            "Hardware mode currently supports reads only."
+            "Link flags are latched; reading them does not clear status or reset links."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -653,10 +698,23 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         operation = view["operation"]
         busy = operation.get("state") == "running"
-        self.instrument_operation.setText(
-            "{}: {} {}".format(operation.get("name", ""), operation.get("state", "idle"),
-                               operation.get("error", "")).strip(": ")
-        )
+        self.instrument_operation.setText(operation_text(operation))
+        controls = [c for c in self.camera_buttons if c in view["commands"]]
+        self.camera_control.setVisible(bool(controls))
+        if controls:
+            dry = instrument.get("capabilities", {}).get("dry_run")
+            self.camera_control.setTitle("Camera control" + ("  (DRY RUN: nothing is sent)" if dry else ""))
+            camera = instrument.get("camera", {})
+            boards = instrument.get("detector", {}).get("boards", [])
+            self.camera_state_label.setText(
+                "Camera: {} ({}).  HTG tiles after last resync: {}".format(
+                    camera.get("power_state", "unknown"), camera.get("power_state_source", "observed"),
+                    ", ".join("{} {}".format(b.get("name"), b.get("status")) for b in boards) or "not checked",
+                )
+            )
+            for command, button in self.camera_buttons.items():
+                button.setEnabled(view["online"] and not busy and command in controls)
+            self.camera_abort_button.setEnabled(view["online"] and busy)
         for command, button in self.instrument_read_buttons.items():
             button.setEnabled(view["online"] and not busy and command in view["commands"])
             button.setToolTip(
@@ -901,8 +959,8 @@ class MainWindow(QtWidgets.QMainWindow):
         bringup = QtWidgets.QGroupBox("After a power cycle")
         bringup_layout = QtWidgets.QVBoxLayout(bringup)
         note = QtWidgets.QLabel(
-            "Pings all 32 receiver/board paths, masks all tiles, sends thermallimit 0 and "
-            "resync_once to the DAQ server, applies the mask above, then restarts both "
+            "Pings all 32 receiver/board paths, masks all tiles, resyncs the ADCs (DoEELS instrument "
+            "service if it offers it, else resync_once on the old DAQ server), applies the mask above, then restarts both "
             "boards, resyncs the frame link and (if ticked) aligns the frames. Takes about 2-4 minutes."
         )
         note.setWordWrap(True)
@@ -1574,6 +1632,19 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         )
 
+    CAMERA_CONFIRM = {
+        "camera.power_up": "Power up the camera head with the DoEELS operating point (start.sh, TEC protection off, "
+        "biases, ADC configuration, ADC phase; about 1 min)?\n\nThe ADCs are left unsynced: run ADC resync next.",
+        "detector.resync": "Resync the ADCs (alignment pattern for 30 s, data invalid meanwhile)?\n\nAfterwards: "
+        "FPGA boards tab -> Restart both + resync link, Align frames, then Take dark.",
+        "camera.power_down": "Retract and power down the camera head (stop.sh)?",
+    }
+
+    def camera_operation(self, command: str) -> None:
+        answer = QtWidgets.QMessageBox.question(self, "Camera control", self.CAMERA_CONFIRM[command])
+        if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+            self.send_control("instrument_operation", {"command": command})
+
     # ---- FPGA boards: every job runs in a worker thread; results come back via board_result.
 
     def _board_ssh(self, host: str, command: str, stdin: str | None = None, timeout: float = 60):
@@ -1879,8 +1950,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if not self._board_confirm(
             "Full bring-up",
-            "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, "
-            "thermallimit 0 + resync_once 30 on the DAQ server, mask "
+            "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, ADC resync "
+            "(instrument service if available, else resync_once on the DAQ server), mask "
             f"{mask:#010x}, restart both boards, resync the frame link"
             + (", align frames." if self.board_bringup_align.isChecked() else "."),
         ):
@@ -1891,11 +1962,16 @@ class MainWindow(QtWidgets.QMainWindow):
             for board in BOARDS:
                 self._board_ops(board, f"mask:{ALL_TILES:#x}")
             log("all tiles masked")
-            self._daq_server("thermallimit 0", 3)
-            log("DAQ server: thermallimit 0")
+            if not service_resync:
+                self._daq_server("thermallimit 0", 3)
+                log("DAQ server: thermallimit 0")
             for attempt in range(1, 4):
-                log(f"DAQ server: resync_once 30 (try {attempt}, ~45 s)")
-                self._daq_server("resync_once 30", 45)
+                if service_resync:
+                    log(f"instrument service: ADC resync (try {attempt}, ~35 s)")
+                    self._instrument_resync(log)
+                else:
+                    log(f"DAQ server: resync_once 30 (try {attempt}, ~45 s)")
+                    self._daq_server("resync_once 30", 45)
                 unlocked = {
                     b: ~self._board_ops(b, "read:0x0421")[0] & ~mask & ALL_TILES for b in BOARDS
                 }
@@ -1920,6 +1996,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         align = self.board_bringup_align.isChecked()
         context = self._align_context() if align else None
+        instrument = (getattr(self, "last_state", None) or {}).get("instrument", {})
+        service_resync = "detector.resync" in instrument.get("capabilities", {}).get("commands", [])
         self._board_job("Full bring-up", steps)
 
     # ---- Frame alignment: burst -> find_pattern_rows.py --json on the RX host -> plan_alignment -> apply.
@@ -2030,6 +2108,27 @@ class MainWindow(QtWidgets.QMainWindow):
             if coarse_any:
                 self._link_resync(log)
             time.sleep(3.0)
+
+    def _instrument_resync(self, log) -> None:
+        """ADC resync through the supervisor's instrument service; waits for the operation to finish."""
+        reply = self._control_call({"command": "detector.resync"})
+        if not reply.get("ok"):
+            raise RuntimeError(f"detector.resync refused: {reply.get('error')}")
+        deadline = time.monotonic() + 180
+        while True:
+            time.sleep(1.0)
+            operation = self._control_call({"command": "get_state"}).get("instrument", {}).get("operation", {})
+            if operation.get("state") != "running":
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("ADC resync still running after 180 s")
+        if operation.get("state") != "completed":
+            # The service's own board check uses the current mask; the bring-up checks its mask below.
+            log("instrument service: " + operation_text(operation).replace("\n", " | "))
+            if "rx_valid" not in operation.get("error", ""):
+                raise RuntimeError("ADC resync failed")
+        else:
+            log("instrument service: ADC resync completed")
 
     def board_align(self) -> None:
         context = self._align_context()

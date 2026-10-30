@@ -12,7 +12,7 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from mock_stem_daq import handle, initial_state
-from stem_daq_gui import MainWindow, decode_product, plan_alignment
+from stem_daq_gui import MainWindow, decode_product, operation_text, plan_alignment
 
 
 class ControlProtocolTest(unittest.TestCase):
@@ -181,6 +181,65 @@ class InstrumentPanelTest(unittest.TestCase):
         finally:
             panel.close()
             host.close()
+
+
+class CameraControlTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    DOEELS = {
+        "enabled": True, "service_online": True, "mode": "doeels_hardware",
+        "capabilities": {"read_only": False, "dry_run": False, "commands": [
+            "camera.read_temperature", "camera.read_biases", "camera.power_up", "camera.power_down",
+            "detector.resync", "operation.abort"]},
+        "camera": {"power_state": "configured_unsynced", "power_state_source": "commanded"},
+        "detector": {"boards": [{"name": "master", "status": "ready"}, {"name": "slave", "status": "ready"}]},
+        "operation": {"state": "completed"},
+    }
+
+    def panel(self):
+        host = QtWidgets.QWidget()
+        host.requests = []
+        host.send_control = lambda tag, request: host.requests.append(request)
+        host.panel = MainWindow._instrument_tab(host)  # keep the returned widget alive
+        return host
+
+    def test_group_shown_only_for_a_service_with_operations(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, dict(self.DOEELS))
+        self.assertFalse(host.camera_control.isHidden())
+        self.assertTrue(host.camera_buttons["detector.resync"].isEnabled())
+        self.assertFalse(host.camera_abort_button.isEnabled())
+        self.assertIn("slave ready", host.camera_state_label.text())
+        readonly = dict(self.DOEELS, mode="hardware_readonly",
+                        capabilities={"read_only": True, "commands": ["camera.read_temperature"]})
+        MainWindow._update_instrument(host, readonly)
+        self.assertTrue(host.camera_control.isHidden())
+
+    def test_busy_service_disables_operations_and_enables_abort(self):
+        host = self.panel()
+        busy = dict(self.DOEELS, operation={"name": "camera.power_up", "state": "running",
+                                            "completed_steps": 4, "total_steps": 46, "step": "bias avdd 2.5"})
+        MainWindow._update_instrument(host, busy)
+        self.assertFalse(host.camera_buttons["camera.power_up"].isEnabled())
+        self.assertTrue(host.camera_abort_button.isEnabled())
+        self.assertEqual(host.instrument_operation.text(), "camera.power_up: running, step 5/46: bias avdd 2.5")
+        host.camera_abort_button.click()
+        self.assertEqual(host.requests, [{"command": "operation.abort"}])
+
+    def test_dry_run_is_labelled(self):
+        host = self.panel()
+        dry = dict(self.DOEELS, capabilities=dict(self.DOEELS["capabilities"], dry_run=True))
+        MainWindow._update_instrument(host, dry)
+        self.assertIn("DRY RUN", host.camera_control.title())
+
+    def test_operation_text_lists_failed_steps(self):
+        text = operation_text({"name": "detector.resync", "state": "failed", "error": "slave [3]",
+                               "steps": [{"name": "ADC 0x04 0x0000", "ok": True},
+                                         {"name": "HTG-940 rx_valid on enabled tiles", "ok": False}]})
+        self.assertEqual(text, "detector.resync: failed (failed steps: HTG-940 rx_valid on enabled tiles)\nslave [3]")
+        self.assertEqual(operation_text({}), "No instrument operation")
 
 
 def link_rows(positions: dict[int, int], conf: float = 3.0, edges: dict | None = None) -> list[dict]:
