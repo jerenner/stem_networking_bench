@@ -87,10 +87,13 @@ COLUMN_MAPS = _load_column_maps()
 
 
 def slave_layout_applies(metadata: dict, image: np.ndarray) -> bool:
+    # Receivers from e9eed50 on place the bottom stream correctly themselves and tag
+    # detector_row_layout_version 2; the display fix is only for version 1 (cd5d807).
     return (
         metadata.get("assembly_mode") == "fpga_tiles"
         and bool(metadata.get("flip_top_imaging_rows"))
         and bool(metadata.get("flip_bottom_reference_rows"))
+        and int(metadata.get("detector_row_layout_version", 1)) == 1
         and image.shape[0] == 1024
     )
 

@@ -46,6 +46,16 @@ def frame_coverage(dataset, chunk: int = 16):
 ROW_FLIP_KEYS = ("flip_top_imaging_rows", "flip_bottom_reference_rows")
 
 
+def read_row_layout_version(dataset) -> int:
+    """make_dark_frame rule: a missing detector_row_layout_version means version 1 (cd5d807 receivers)."""
+    import numpy as np
+
+    value = np.asarray(dataset.attrs.get("detector_row_layout_version", 1))
+    if value.size != 1 or value.dtype.kind not in "iu" or value.item() not in (1, 2):
+        raise ValueError(f"{dataset.file.filename}: unsupported detector_row_layout_version")
+    return int(value.item())
+
+
 def read_row_flips(dataset) -> tuple[bool, bool]:
     """Same rules as make_dark_frame: both tags or none (= unflipped), each a scalar 0 or 1."""
     import numpy as np
@@ -95,6 +105,7 @@ def main() -> None:
             ds = f[o.dataset]
             try:
                 row_flips = read_row_flips(ds)
+                layout = read_row_layout_version(ds)
             except ValueError as error:
                 fail(str(error))
             cov = frame_coverage(ds)
@@ -102,10 +113,11 @@ def main() -> None:
             sel = np.flatnonzero(cov >= best - o.coverage_tolerance) if best > 0 else np.array([], dtype=int)
             bursts.append({"path": p, "coverage": best, "frames": sel, "n": int(ds.shape[0]),
                            "first_frame": int(ds.attrs.get("first_frame", -1)),
-                           "receiver_id": int(ds.attrs.get("receiver_id", -1)), "row_flips": row_flips})
-    if len({b["row_flips"] for b in bursts}) > 1:
+                           "receiver_id": int(ds.attrs.get("receiver_id", -1)), "row_flips": row_flips,
+                           "layout": layout})
+    if len({(b["row_flips"], b["layout"]) for b in bursts}) > 1:
         fail("bursts disagree on row orientation: " + ", ".join(
-            f"{os.path.basename(b['path'])} {b['row_flips']}" for b in bursts))
+            f"{os.path.basename(b['path'])} {b['row_flips']} v{b['layout']}" for b in bursts))
     src = max(bursts, key=lambda b: len(b["frames"]))
     if len(src["frames"]) < o.min_frames:
         fail("not enough complete frames: " + ", ".join(
@@ -151,7 +163,7 @@ def main() -> None:
     write_dark_frame(out, "/processed", dark, mean, std, blinkers, valid, n, Path(src["path"]), o.dataset,
                      int(src["frames"][0]), shape, o.blinker_std_threshold, o.repair_neighbors, o.edge_rows,
                      repaired, unrepaired, "/dark_stddev", "/blinker_mask", "/valid_pixel_mask", "/raw_dark_mean",
-                     "gzip", row_flips=src["row_flips"])
+                     "gzip", row_flips=src["row_flips"], row_layout_version=src["layout"])
     summary = {
         "ok": True, "stamp": o.stamp, "host": socket.gethostname(), "host_path": str(out),
         "container_path": f"{o.container_dir.rstrip('/')}/{out.name}", "note": o.note,
@@ -160,7 +172,8 @@ def main() -> None:
         "first_frame": src["first_frame"], "frames_used": n, "frames_in_burst": src["n"],
         "frame_indices_skipped": [int(i) for i in sorted(set(range(src["n"])) - set(src["frames"].tolist()))][:32],
         "coverage": src["coverage"], "blinker_pixels": int(blinkers.sum()),
-        "flip_top_imaging_rows": int(src["row_flips"][0]), "flip_bottom_reference_rows": int(src["row_flips"][1]), **qc,
+        "flip_top_imaging_rows": int(src["row_flips"][0]), "flip_bottom_reference_rows": int(src["row_flips"][1]),
+        "detector_row_layout_version": src["layout"], **qc,
         "bursts": [{"file": os.path.basename(b["path"]), "complete_frames": len(b["frames"]), "frames": b["n"],
                     "coverage": b["coverage"], "first_frame": b["first_frame"]} for b in bursts],
     }

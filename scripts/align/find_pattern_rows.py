@@ -39,12 +39,20 @@ import numpy as np
 ROWS, HALF, ZLP_COLS = 1024, 512, 768
 
 
-def unflip(frame: np.ndarray, flips: tuple[bool, bool]) -> np.ndarray:
+def unflip(frame: np.ndarray, flips: tuple[bool, bool], layout_version: int = 1) -> np.ndarray:
+    """Receiver frame -> each half in FPGA data order (half row d = data row d of that board).
+
+    Version 1 (cd5d807): rows 32..511 and 992..1023 mirrored. Version 2 (e9eed50): top unchanged;
+    bottom data rows 0..31 at rows 1023..992, data rows 32..511 at rows 512..991.
+    """
     out = frame.copy()
     if flips[0]:
         out[32:512] = frame[32:512][::-1]
-    if flips[1]:
+    if flips[1] and layout_version == 1:
         out[992:1024] = frame[992:1024][::-1]
+    elif flips[1]:
+        out[512:544] = frame[992:1024][::-1]
+        out[544:1024] = frame[512:992]
     return out
 
 
@@ -213,13 +221,14 @@ def main() -> None:
     with h5py.File(o.burst, "r") as f:
         ds = f[o.dataset]
         flips = (bool(ds.attrs.get("flip_top_imaging_rows", 0)), bool(ds.attrs.get("flip_bottom_reference_rows", 0)))
+        layout = int(ds.attrs.get("detector_row_layout_version", 1))
         cov = np.array([(ds[i] != 0).mean() for i in range(ds.shape[0])])
         sel = np.flatnonzero(cov >= cov.max() - 0.002)[: o.frames]
         mean = np.mean([ds[int(i)].astype(np.float32) for i in sel], axis=0)
         first = int(ds.attrs.get("first_frame", -1))
     print(f"{o.burst}: first_frame {first}, {len(sel)} complete frames averaged, coverage {cov.max():.3f}, "
-          f"flips undone {flips}")
-    frame = unflip(mean, flips)
+          f"flips undone {flips}, layout v{layout}")
+    frame = unflip(mean, flips, layout)
     if o.deskew:
         import json
 
