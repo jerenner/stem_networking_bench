@@ -67,6 +67,13 @@ class Site:
         """(ssh target of the host cabled to the board, board IP)"""
         return self.ssh(self.boards[name]["host"]), self.boards[name]["ip"]
 
+    def camera_jump(self) -> dict:
+        """camera_head.jump: the computer cabled to the camera head (SSH jump host for the supervisor)."""
+        jump = dict(self.data.get("camera_head", {}).get("jump", {}))
+        if not _SSH.fullmatch(jump.get("host", "")) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", jump.get("user", "")):
+            raise ValueError("camera_head.jump needs host and user (replace the placeholders in the site file)")
+        return jump
+
     def daq_server_host(self) -> str | None:
         return (self.data.get("daq_server") or {}).get("host")
 
@@ -97,3 +104,6 @@ if __name__ == "__main__":
         print(f"  {name:6s}      board {ip} via {host}")
     print(f"  dark host   {site.dark_options()['host']}")
     print(f"  DAQ server  {site.daq_server_host()}")
+    camera = site.data.get("camera_head", {})
+    print(f"  camera head {camera.get('user')}@{camera.get('address')} via {camera.get('jump', {}).get('user')}@"
+          f"{camera.get('jump', {}).get('host')}")

@@ -21,7 +21,9 @@
                      "192.168.3.20", "192.168.3.21", "192.168.3.22", "192.168.3.23"],
   "dark": {"host": "rx", "repo": "~/claude_work/stem_networking_bench",
            "archive_dir": "~/jrenner/stem_daqiri_run/bursts/darks", "container_dir": "/data/darks"},
-  "camera_head": {"address": "192.168.111.90", "reached_from": "mothership2 (jump host) - moves to rx at the new site"},
+  "camera_head": {"address": "192.168.111.90", "user": "root",
+                  "_comment": "cabled to the jump host; the supervisor (rx) reaches it through that host with the mounted key",
+                  "jump": {"host": "mothership2.dhcp.lbl.gov", "user": "daquser", "port": 22}},
   "daq_server": {"_comment": "legacy stem4d_server (port 42003) for ADC resync when the instrument service lacks it; null = unused", "host": "localhost"},
   "logs": {"liveness_dir": "~/claude_work/liveness"}
 }

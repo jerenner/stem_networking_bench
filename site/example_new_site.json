@@ -19,7 +19,9 @@
                      "192.168.3.20", "192.168.3.21", "192.168.3.22", "192.168.3.23"],
   "dark": {"host": "rx", "repo": "~/claude_work/stem_networking_bench",
            "archive_dir": "~/jrenner/stem_daqiri_run/bursts/darks", "container_dir": "/data/darks"},
-  "camera_head": {"address": "192.168.111.90", "reached_from": "rx (USB Ethernet adapter, 192.168.111.20/24)"},
+  "camera_head": {"address": "192.168.111.90", "user": "root",
+                  "_comment": "cabled to the GUI/DigitalMicrograph computer (mock: the Mac, 192.168.111.x on a USB Ethernet adapter); the supervisor (rx) reaches it through that computer, which must accept SSH (Remote Login) for the rx host key",
+                  "jump": {"host": "GUI-COMPUTER-ADDRESS", "user": "GUI-COMPUTER-USER", "port": 22}},
   "daq_server": {"host": null},
   "logs": {"liveness_dir": "~/claude_work/liveness"}
 }
