@@ -33,6 +33,10 @@ from stem_instrument_protocol import instrument_view, measurement_text  # noqa: 
 BOARD_CTL_SCRIPT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "fpga", "board_ctl.py")
 )
+SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
 
@@ -1737,6 +1741,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _daq_server(self, command: str, wait: int) -> None:
         host = self.board_options["daq_server"]
+        if host is None:
+            raise RuntimeError(
+                "no legacy DAQ server at this site and the instrument service offers no ADC resync "
+                "(is the supervisor running the DoEELS service?)"
+            )
         shell = f"echo {shlex.quote(command)} | nc -q {wait} localhost 42003"
         if host in ("", "localhost"):
             run = subprocess.run(
@@ -2698,15 +2707,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def parse_args() -> argparse.Namespace:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--site")
+    site = doeels_site.load(pre.parse_known_args()[0].site)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--site",
+        help="site description (site/*.json): hosts, endpoints, board cabling; default $DOEELS_SITE or "
+        "site/lbl_bench.json. The options below override single values.",
+    )
+    parser.add_argument(
         "--stream-endpoint",
-        default="tcp://127.0.0.1:15556",
+        default=site.endpoint("stream"),
         help="thinned SUB endpoint, usually an SSH-forwarded local port",
     )
     parser.add_argument(
         "--control-endpoint",
-        default="tcp://127.0.0.1:15557",
+        default=site.endpoint("control"),
         help="control REQ endpoint, usually an SSH-forwarded local port",
     )
     parser.add_argument("--topic", default="stem/", help="subscription prefix")
@@ -2725,43 +2742,45 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--dark-host", default="igx-daq2", help="SSH host of the RX for Take dark"
+        "--dark-host", default=site.dark_options()["host"], help="SSH host of the RX for Take dark"
     )
     parser.add_argument(
         "--dark-repo",
-        default="~/claude_work/stem_networking_bench",
+        default=site.dark_options()["repo"],
         help="checkout on the RX host holding scripts/dark/take_dark_from_bursts.py",
     )
     parser.add_argument(
         "--dark-archive-dir",
-        default="~/jrenner/stem_daqiri_run/bursts/darks",
+        default=site.dark_options()["archive_dir"],
         help="dark archive on the RX host (must be the container's --dark-container-dir)",
     )
     parser.add_argument(
         "--dark-container-dir",
-        default="/data/darks",
+        default=site.dark_options()["container_dir"],
         help="the dark archive as mounted inside the RX container",
     )
     parser.add_argument(
         "--board-master",
-        default="igx-daq2:192.168.1.128",
+        default="{}:{}".format(*site.board("master")),
         help="SSH host on the master board's 1G slow-control cable, and the board IP",
     )
     parser.add_argument(
         "--board-slave",
-        default="igx-daq:192.168.1.129",
+        default="{}:{}".format(*site.board("slave")),
         help="SSH host on the slave board's 1G slow-control cable, and the board IP",
     )
     parser.add_argument(
         "--daq-server-host",
-        default="localhost",
+        default=site.daq_server_host(),
         help="host running the camera DAQ server stem4d_server (port 42003) for ADC resync "
-        "and thermallimit; localhost = this machine (mothership2), else reached over SSH",
+        "and thermallimit when the instrument service has no ADC resync; localhost = this machine, else reached "
+        "over SSH; null in the site file = no legacy server",
     )
     parser.add_argument(
         "--no-board-control", action="store_true", help="disable the FPGA boards tab"
     )
     args = parser.parse_args()
+    args.receivers = [site.ssh(key) for key in site.receivers] or [site.ssh(key) for key in site.hosts]
     if args.max_render_hz <= 0:
         parser.error("--max-render-hz must be greater than zero")
     return args
@@ -2790,7 +2809,7 @@ def main() -> None:
             "master": tuple(args.board_master.split(":", 1)),
             "slave": tuple(args.board_slave.split(":", 1)),
             "daq_server": args.daq_server_host,
-            "receivers": ["igx-daq", "igx-daq2"],
+            "receivers": args.receivers,
         },
     )
     window.show()
