@@ -49,9 +49,10 @@ def tile_list(value: int) -> str:
     return ",".join(runs) or "none"
 
 
-def _load_column_maps() -> dict[str, tuple[np.ndarray, np.ndarray | None]]:
-    """Display-only maps from sensor_column_map.json: name -> (display col -> receiver col,
-    display columns whose rows are shown upside down, or None)."""
+def _load_column_maps() -> dict[str, dict]:
+    """Display-only maps from sensor_column_map.json: name -> {"columns": display col -> receiver col,
+    "row_ops": {"V" full flip | "S" halves swapped | "M" each half mirrored: display columns},
+    "zlp_sum_passes": average the 4 ZLP read passes into columns 0..191 first}."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensor_column_map.json")
     try:
         with open(path) as handle:
@@ -61,14 +62,35 @@ def _load_column_maps() -> dict[str, tuple[np.ndarray, np.ndarray | None]]:
         return {}
     if sorted(h1.tolist()) != list(range(3840)):
         return {}
-    maps = {"H1": (h1, None), "H2": (np.concatenate([h1[:768], h1[768:][::-1]]), None)}
+    maps = {"H1": {"columns": h1}, "H2": {"columns": np.concatenate([h1[:768], h1[768:][::-1]])}}
     for name, entry in data.items():
         if isinstance(entry, dict) and "columns" in entry:
-            columns = np.array(entry["columns"])
-            if sorted(columns.tolist()) == list(range(3840)):
-                flipped = np.array(entry.get("vflip_columns", []), dtype=int)
-                maps[name] = (columns, flipped if flipped.size else None)
+            columns = np.array(entry["columns"], dtype=int)
+            if columns.min() < 0 or columns.max() >= 3840:
+                continue
+            ops = {k: np.array(v, dtype=int) for k, v in entry.get("row_ops", {}).items() if v}
+            if entry.get("vflip_columns"):
+                ops["V"] = np.array(entry["vflip_columns"], dtype=int)
+            maps[name] = {"columns": columns, "row_ops": ops,
+                          "zlp_sum_passes": bool(entry.get("zlp_sum_passes"))}
     return maps
+
+
+def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
+    if image.ndim != 2 or image.shape != (1024, 3840):
+        return image
+    if column_map.get("zlp_sum_passes"):
+        image = image.copy()
+        image[:, :192] = image[:, :768].reshape(1024, 4, 192).mean(axis=1)
+    out = image[:, column_map["columns"]]
+    for op, cols in column_map.get("row_ops", {}).items():
+        if op == "V":
+            out[:, cols] = out[::-1, cols]
+        elif op == "S":
+            out[:, cols] = np.roll(out[:, cols], 512, axis=0)
+        elif op == "M":
+            out[:, cols] = np.concatenate([out[:512][::-1][:, cols], out[512:][::-1][:, cols]])
+    return out
 
 
 COLUMN_MAPS = _load_column_maps()
@@ -1137,17 +1159,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         column_map = COLUMN_MAPS.get(self.column_map.currentText())
         if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
-            columns, flipped = column_map
-
-            def remap(image: np.ndarray) -> np.ndarray:
-                if image.ndim != 2 or image.shape[1] != len(columns):
-                    return image
-                out = image[:, columns]
-                if flipped is not None:
-                    out[:, flipped] = out[::-1, flipped]
-                return out
-
-            arrays = {name: remap(image) for name, image in arrays.items()}
+            arrays = {name: apply_column_map(image, column_map) for name, image in arrays.items()}
         tab = self.viewer_tabs.currentIndex()
         receiver = int(self.receiver.currentText())
         view_key = (receiver, tab)
