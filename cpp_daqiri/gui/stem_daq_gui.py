@@ -51,7 +51,8 @@ def tile_list(value: int) -> str:
 
 def _load_column_maps() -> dict[str, dict]:
     """Display-only maps from sensor_column_map.json: name -> {"columns": display col -> receiver col,
-    "row_ops": {"V" full flip | "S" halves swapped | "M" each half mirrored: display columns},
+    "row_ops": {"V" full flip | "S" halves swapped | "M" each half mirrored | "X" imaging halves
+    swapped | "I" imaging rows mirrored within each half: display columns},
     "zlp_sum_passes": average the 4 ZLP read passes into columns 0..191 first}."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensor_column_map.json")
     try:
@@ -90,6 +91,12 @@ def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
             out[:, cols] = np.roll(out[:, cols], 512, axis=0)
         elif op == "M":
             out[:, cols] = np.concatenate([out[:512][::-1][:, cols], out[512:][::-1][:, cols]])
+        elif op == "X":  # swap the imaging rows of the two halves; reference rows stay at the edges
+            top, bottom = out[32:512][:, cols], out[512:992][:, cols]
+            out[32:512, cols], out[512:992, cols] = bottom, top
+        elif op == "I":  # mirror the imaging rows within each half; reference rows stay at the edges
+            out[32:512, cols] = out[32:512][::-1][:, cols]
+            out[512:992, cols] = out[512:992][::-1][:, cols]
     return out
 
 
