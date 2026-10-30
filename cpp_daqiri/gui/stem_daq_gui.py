@@ -603,6 +603,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.stop_acquisition_button.clicked.connect(self.stop_acquisition)
         lifecycle_layout.addWidget(self.start_acquisition_button)
         lifecycle_layout.addWidget(self.stop_acquisition_button)
+        # Long multi-step jobs, visible from every tab: FPGA board jobs (bring-up, align, ...) and camera operations.
+        self.board_job_badge = Badge("FPGA BOARDS: IDLE")
+        self.board_job_badge.set_state("FPGA BOARDS: IDLE", True)
+        self.board_job_detail = QtWidgets.QLabel("")
+        self.board_job_detail.setWordWrap(True)
+        self.board_job_detail.setObjectName("subtitle")
+        self.camera_job_badge = Badge("CAMERA: IDLE")
+        self.camera_job_badge.set_state("CAMERA: IDLE", True)
+        self.camera_job_detail = QtWidgets.QLabel("")
+        self.camera_job_detail.setWordWrap(True)
+        self.camera_job_detail.setObjectName("subtitle")
+        for widget in (self.board_job_badge, self.board_job_detail, self.camera_job_badge, self.camera_job_detail):
+            lifecycle_layout.addWidget(widget)
         layout.addWidget(lifecycle)
 
         tabs = QtWidgets.QTabWidget()
@@ -723,6 +736,18 @@ class MainWindow(QtWidgets.QMainWindow):
         operation = view["operation"]
         busy = operation.get("state") == "running"
         self.instrument_operation.setText(operation_text(operation))
+        if hasattr(self, "camera_job_badge") and operation.get("name") in self.CAMERA_LABELS:
+            label = self.CAMERA_LABELS[operation["name"]]
+            state = operation.get("state")
+            if state == "running":
+                self.camera_job_badge.set_state("{} RUNNING {}/{}".format(
+                    label, min(operation.get("completed_steps", 0) + 1, operation.get("total_steps") or 0),
+                    operation.get("total_steps") or "?"), None)
+                self.camera_job_detail.setText(operation.get("step", ""))
+            elif state in ("completed", "failed"):
+                self.camera_job_badge.set_state("{} {}".format(label, "DONE" if state == "completed" else "FAILED"),
+                                                state == "completed")
+                self.camera_job_detail.setText(operation.get("error", ""))
         controls = [c for c in self.camera_buttons if c in view["commands"]]
         self.camera_control.setVisible(bool(controls))
         if controls:
@@ -1665,6 +1690,9 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         )
 
+    CAMERA_LABELS = {"camera.power_up": "CAMERA POWER UP", "detector.resync": "ADC RESYNC",
+                     "camera.power_down": "CAMERA POWER DOWN"}
+
     CAMERA_CONFIRM = {
         "camera.power_up": "Power up the camera head with the DoEELS operating point (start.sh, TEC protection off, "
         "biases, ADC configuration, ADC phase; about 1 min)?\n\nThe ADCs are left unsynced: run ADC resync next.",
@@ -1744,6 +1772,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if title:
             for button in self.board_buttons:
                 button.setEnabled(False)
+            self.board_job_badge.set_state(f"{title.upper()} RUNNING", None)
+            self.board_job_detail.setText(f"started {time.strftime('%H:%M:%S')}")
 
         def worker() -> None:
             def log(text: str) -> None:
@@ -1775,6 +1805,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_board_result(self, result: dict) -> None:
         if result["kind"] == "log":
             self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {result['text']}")
+            if self.board_busy_title:
+                self.board_job_detail.setText(result["text"])
             return
         self.board_busy = False
         self.board_busy_title = ""
@@ -1785,6 +1817,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board_log.appendPlainText(
                 f"{time.strftime('%H:%M:%S')}  {'done' if result['ok'] else 'stopped'}: {result['title']}"
             )
+            self.board_job_badge.set_state(
+                f"{result['title'].upper()} {'DONE' if result['ok'] else 'FAILED'} {time.strftime('%H:%M')}",
+                result["ok"],
+            )
+            if result["ok"]:
+                self.board_job_detail.setText("")
         if self.board_pending is not None:
             title, steps = self.board_pending
             self.board_pending = None

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import os
 import unittest
@@ -297,6 +298,20 @@ class BoardJobTest(unittest.TestCase):
         w._board_job("Full bring-up", lambda log: None)
         self.assertIsNone(w.board_pending)
         self.assertIn("not started: Full bring-up (busy with Align frames)", w.board_log.toPlainText())
+
+    def test_badge_follows_a_user_job(self):
+        w = self.window()
+        gate = threading.Event()
+        w._board_job("Full bring-up", lambda log: (log("ADC resync"), gate.wait(2)))
+        self.assertEqual(w.board_job_badge.text(), "FULL BRING-UP RUNNING")
+        deadline = time.monotonic() + 2
+        while "ADC resync" not in w.board_job_detail.text() and time.monotonic() < deadline:
+            self.app.processEvents(); time.sleep(0.01)
+        self.assertEqual(w.board_job_detail.text(), "ADC resync")
+        gate.set()
+        while w.board_busy and time.monotonic() < deadline + 2:
+            self.app.processEvents(); time.sleep(0.01)
+        self.assertTrue(w.board_job_badge.text().startswith("FULL BRING-UP DONE"))
 
     def test_refresh_does_not_disable_buttons(self):
         w = self.window()
