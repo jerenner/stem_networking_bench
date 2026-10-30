@@ -34,15 +34,16 @@ class Boards:
     def __init__(self, rx_valid=None):
         self.rx_valid = rx_valid or {"master": ~MASK & 0x3FFFFFFF, "slave": ~MASK & 0x3FFFFFFF}
 
-    def __call__(self, host, ip, ops):
-        name = "master" if ip.endswith(".128") else "slave"
+    def __call__(self, board, ops):
+        name = board["name"]
         if self.rx_valid[name] is None:
-            raise RuntimeError("no reply from " + ip)
+            raise RuntimeError("no reply from " + board["ip"])
         return [MASK, self.rx_valid[name]]
 
 
-BOARDS = {"boards": [{"name": "master", "ssh_host": "igx-daq2", "ip": "192.168.1.128"},
-                     {"name": "slave", "ssh_host": "igx-daq", "ip": "192.168.1.129"}]}
+BOARDS = {"boards": [{"name": "master", "ip": "192.168.1.128"},
+                     {"name": "slave", "ip": "192.168.1.129", "ssh_host": "igx-daq.dhcp.lbl.gov",
+                      "ssh_user": "daquser", "identity_file": "/run/camera_ssh/mothership2_key"}]}
 
 
 def service(camera, boards=None, mode="doeels_hardware", doeels=None, clock=None):
@@ -141,6 +142,19 @@ class OperationTest(unittest.TestCase):
         self.assertEqual(self.camera.lines, [])
         self.assertEqual(state["operation"]["state"], "completed")
         self.assertTrue(state["capabilities"]["dry_run"])
+
+    def test_mode_from_doeels_block_with_supervisor_mode_readonly(self):
+        config = {"mode": "hardware_readonly", "readonly": {}, "doeels": dict(BOARDS, mode="doeels_dryrun")}
+        svc = DoeelsInstrumentService(config, reader=HardwareReader({"camera": {"host": "camera-head"}}, self.camera.read),
+                                      boards=BoardChecker(BOARDS, Boards()), sleep=lambda s: None)
+        try:
+            self.assertEqual(svc.snapshot()["mode"], "doeels_dryrun")
+        finally:
+            svc.close()
+
+    def test_board_entries_are_validated(self):
+        with self.assertRaises(ValueError):
+            BoardChecker({"boards": [{"name": "master", "ip": "192.168.1.128", "command": "rm -rf /"}]})
 
     def test_reads_still_work(self):
         _, state = self.run_op("camera.read_temperature")

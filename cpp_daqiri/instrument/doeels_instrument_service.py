@@ -53,22 +53,36 @@ def run_camera_line(argv, timeout, line, env=None):
 
 
 class BoardChecker:
-    """Enabled tiles with rx_valid on each HTG-940 board, read through board_ctl.py on the host with its 1G cable."""
+    """Enabled tiles with rx_valid on each HTG-940 board, read with board_ctl.py.
+
+    Each board entry: name, ip, and either nothing more (the board's 1G cable is on this host: board_ctl runs
+    locally) or ssh_host (+ optional ssh_user, identity_file, known_hosts_file) of the host that has the cable.
+    """
+
+    KEYS = {"name", "ip", "ssh_host", "ssh_user", "identity_file", "known_hosts_file"}
 
     def __init__(self, config, runner=None):
         self.boards = config.get("boards", [])
         for board in self.boards:
-            if set(board) - {"name", "ssh_host", "ip"} or not all(board.get(k) for k in ("name", "ssh_host", "ip")):
-                raise ValueError("doeels.boards entries need name, ssh_host and ip")
+            if set(board) - self.KEYS or not all(board.get(k) for k in ("name", "ip")):
+                raise ValueError("doeels.boards entries need name and ip (optional: " + ", ".join(sorted(self.KEYS - {"name", "ip"})) + ")")
         self.timeout = finite_number(config.get("board_timeout_seconds", 30))
-        self.runner = runner or self._ssh
+        self.runner = runner or self._board_ctl
 
-    def _ssh(self, host, ip, ops):
+    def _board_ctl(self, board, ops):
         with open(BOARD_CTL) as stream:
             script = stream.read()
-        done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
-                               "python3 - " + ip + " " + " ".join(ops)],
-                              input=script, capture_output=True, text=True, timeout=self.timeout)
+        if board.get("ssh_host"):
+            argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes"]
+            if board.get("identity_file"):
+                argv += ["-i", board["identity_file"], "-o", "IdentitiesOnly=yes"]
+            if board.get("known_hosts_file"):
+                argv += ["-o", "UserKnownHostsFile=" + board["known_hosts_file"]]
+            host = board["ssh_host"] if not board.get("ssh_user") else board["ssh_user"] + "@" + board["ssh_host"]
+            argv += [host, "python3 - " + board["ip"] + " " + " ".join(ops)]
+        else:
+            argv = ["python3", "-", board["ip"]] + list(ops)
+        done = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=self.timeout)
         lines = done.stdout.strip().splitlines()
         result = json.loads(lines[-1]) if lines else {"ok": False, "error": done.stderr.strip()[-300:]}
         if not result.get("ok"):
@@ -79,7 +93,7 @@ class BoardChecker:
         boards, synchronized = [], bool(self.boards)
         for board in self.boards:
             try:
-                mask, rx_valid = self.runner(board["ssh_host"], board["ip"], ["read:0x0420", "read:0x0421"])
+                mask, rx_valid = self.runner(board, ["read:0x0420", "read:0x0421"])
                 enabled = ~mask & 0x3FFFFFFF
                 missing = enabled & ~rx_valid
                 entry = {"name": board["name"], "mask": mask, "rx_valid": rx_valid,
@@ -96,7 +110,9 @@ class BoardChecker:
 class DoeelsInstrumentService(ReadOnlyInstrumentService):
     def __init__(self, config, reader=None, camera_runner=None, boards=None, clock=time.time, sleep=time.sleep):
         self._ready = threading.Event()  # the parent starts the worker before this constructor finishes
-        mode = config.get("mode")
+        # The supervisor launches only its known modes, so its YAML says hardware_readonly with service_binary
+        # pointing here; the DoEELS mode is doeels.mode (the supervisor forwards camera./detector./operation.*).
+        mode = config.get("doeels", {}).get("mode", config.get("mode"))
         if mode not in MODES:
             raise ValueError("unsupported DoEELS instrument mode " + str(mode))
         super().__init__(dict(config, mode="hardware_readonly"), reader=reader, clock=clock)
@@ -257,8 +273,8 @@ def main():
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text(encoding="utf-8"))["instrument"]
-    if not config.get("enabled") or config.get("mode") not in MODES:
-        raise ValueError("requires an enabled instrument with mode " + " or ".join(MODES))
+    if not config.get("enabled") or config.get("doeels", {}).get("mode", config.get("mode")) not in MODES:
+        raise ValueError("requires an enabled instrument with doeels.mode " + " or ".join(MODES))
     endpoint = config.get("endpoint", "ipc:///tmp/stem_daqiri_instrument.ipc")
     if not (endpoint.startswith("ipc://") or endpoint.startswith("tcp://127.0.0.1:")):
         raise ValueError("instrument service endpoint must be local IPC or loopback TCP")
