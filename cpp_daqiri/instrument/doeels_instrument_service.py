@@ -232,10 +232,14 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
             self._audit("camera_line", command, json.dumps({"line": line, "exit": code}))
             return code, output
 
-        results = head.run_plan(steps, run_line, log=lambda text: None, sleep=self.sleep, stop=self.abort.is_set)
-        with self.lock:
-            self.state["operation"]["steps"] = [
-                {"name": r.name, "ok": r.ok, "seconds": round(r.seconds, 2), "detail": r.detail} for r in results]
+        def publish(result):  # each step appears in operation.steps as soon as it finishes
+            with self.lock:
+                self.state["operation"]["steps"].append(
+                    {"name": result.name, "ok": result.ok, "seconds": round(result.seconds, 2),
+                     "detail": result.detail, "reply": result.excerpt()})
+
+        results = head.run_plan(steps, run_line, log=lambda text: None, sleep=self.sleep, stop=self.abort.is_set,
+                                on_result=publish)
         complete = len(results) == len(steps)
         failed = [r for r in results if not r.ok]
         error = ""

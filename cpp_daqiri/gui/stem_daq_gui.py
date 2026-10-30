@@ -127,6 +127,23 @@ def operation_text(operation: dict) -> str:
     return text
 
 
+def step_log_text(operation: dict) -> str:
+    """Per-step lines of an instrument operation (filled in live by the DoEELS service)."""
+    lines = ["{} ({}){}".format(operation.get("name", ""), operation.get("id", ""),
+                                "  DRY RUN" if operation.get("dry_run") else "")]
+    for number, step in enumerate(operation.get("steps", []), 1):
+        lines.append("{:2d} {} {:5.1f}s  {}{}".format(
+            number, "ok  " if step.get("ok") else "FAIL", step.get("seconds", 0), step.get("name", ""),
+            "" if step.get("ok") and step.get("detail") in ("ok", None) else "  [{}]".format(step.get("detail", ""))))
+        if step.get("reply") and (not step.get("ok") or "Error" in step["reply"]):
+            lines.append("      reply: " + step["reply"])
+    if operation.get("state") == "running":
+        lines.append("   ... {}".format(operation.get("step", "")))
+    elif operation.get("state"):
+        lines.append(operation["state"].upper() + ("  " + operation["error"] if operation.get("error") else ""))
+    return "\n".join(lines)
+
+
 def plan_alignment(
     rows: list[dict],
     deskew_now: list[int],
@@ -409,6 +426,8 @@ class MainWindow(QtWidgets.QMainWindow):
         # "FPGA boards": TLBBTC slow control over SSH to the host on each board's 1G cable.
         self.board_options = board_options or {}
         self.board_busy = False
+        self.board_busy_title = ""
+        self.board_pending: tuple | None = None  # user job requested during a status refresh
         self.board_status: dict[str, dict | None] = {}
         self.board_last_frame: dict[str, tuple[float, int]] = {}
         self.board_restarts_at_dark: dict[str, int] | None = None
@@ -639,6 +658,11 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda: self.send_control("instrument_abort", {"command": "operation.abort"})
         )
         control_layout.addWidget(self.camera_abort_button, 2, 1)
+        self.camera_step_log = QtWidgets.QPlainTextEdit()
+        self.camera_step_log.setReadOnly(True)
+        self.camera_step_log.setMinimumHeight(180)
+        self.camera_step_log.setPlaceholderText("Step log of the last camera operation")
+        control_layout.addWidget(self.camera_step_log, 3, 0, 1, 2)
         self.camera_control.hide()
         layout.addWidget(self.camera_control)
 
@@ -714,6 +738,12 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             for command, button in self.camera_buttons.items():
                 button.setEnabled(view["online"] and not busy and command in controls)
+            if operation.get("name") in self.camera_buttons:
+                text = step_log_text(operation)
+                if text != self.camera_step_log.toPlainText():
+                    self.camera_step_log.setPlainText(text)
+                    self.camera_step_log.verticalScrollBar().setValue(
+                        self.camera_step_log.verticalScrollBar().maximum())
             self.camera_abort_button.setEnabled(view["online"] and busy)
         for command, button in self.instrument_read_buttons.items():
             button.setEnabled(view["online"] and not busy and command in view["commands"])
@@ -945,8 +975,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         mask = QtWidgets.QGroupBox("Tile mask (both boards)")
         form = QtWidgets.QFormLayout(mask)
-        self.board_mask = add_row(form, "Disable mask", QtWidgets.QLineEdit("0x3c030000"))
-        self.board_mask.setToolTip("bit i = tile i ignored; 0x3c030000 = tiles 16-17, 26-29")
+        self.board_mask = add_row(form, "Disable mask", QtWidgets.QLineEdit("0x03f00000"))
+        self.board_mask.setToolTip(
+            "bit i = tile i ignored; 0x03f00000 = tiles 20-25 (CORE3 card moved to CORE4 on 2026-10-30; "
+            "before: 0x3c030000)"
+        )
         self.board_mask.textChanged.connect(self._board_mask_hint)
         self.board_mask_tiles = QtWidgets.QLabel("")
         form.addRow("Disabled tiles", self.board_mask_tiles)
@@ -1687,12 +1720,30 @@ class MainWindow(QtWidgets.QMainWindow):
             raise RuntimeError(f"DAQ server '{command}' failed: {run.stderr.strip()[-200:]}")
 
     def _board_job(self, title: str, steps) -> None:
-        """steps(log) runs in a thread; log(text) appends to the board log."""
-        if self.board_busy or not self.board_options:
+        """steps(log) runs in a thread; log(text) appends to the board log.
+
+        title "" = the silent status refresh: it never disables the buttons. A user job requested while a refresh
+        runs is queued and starts when the refresh ends; one requested while another user job runs is refused
+        with a log line (never silently dropped).
+        """
+        if not self.board_options:
+            return
+        if self.board_busy:
+            if not title:
+                return
+            if self.board_busy_title or self.board_pending is not None:
+                self.board_log.appendPlainText(
+                    f"{time.strftime('%H:%M:%S')}  not started: {title} (busy with {self.board_busy_title or 'a queued job'})"
+                )
+                return
+            self.board_pending = (title, steps)
+            self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  queued: {title} (after the status refresh)")
             return
         self.board_busy = True
-        for button in self.board_buttons:
-            button.setEnabled(False)
+        self.board_busy_title = title
+        if title:
+            for button in self.board_buttons:
+                button.setEnabled(False)
 
         def worker() -> None:
             def log(text: str) -> None:
@@ -1726,6 +1777,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {result['text']}")
             return
         self.board_busy = False
+        self.board_busy_title = ""
         for button in self.board_buttons:
             button.setEnabled(True)
         self._show_board_status(result["status"], result["t"])
@@ -1733,6 +1785,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board_log.appendPlainText(
                 f"{time.strftime('%H:%M:%S')}  {'done' if result['ok'] else 'stopped'}: {result['title']}"
             )
+        if self.board_pending is not None:
+            title, steps = self.board_pending
+            self.board_pending = None
+            self._board_job(title, steps)
 
     def board_auto_refresh(self) -> None:
         if self.board_auto.isChecked() and not self.board_busy:
@@ -1898,17 +1954,27 @@ class MainWindow(QtWidgets.QMainWindow):
         self._board_job("Clear link counters", steps)
 
     def _board_mask_value(self) -> int | None:
+        # Pasted text can carry invisible characters (zero-width spaces, non-breaking spaces): keep only the number.
+        text = "".join(ch for ch in self.board_mask.text() if ch.isalnum())
         try:
-            return int(self.board_mask.text().strip(), 0) & ALL_TILES
+            return int(text, 0) & ALL_TILES
         except ValueError:
             return None
+
+    def _require_mask(self, action: str) -> int | None:
+        mask = self._board_mask_value()
+        if mask is None:
+            QtWidgets.QMessageBox.warning(
+                self, action, f"The tile mask '{self.board_mask.text()}' is not a number; enter e.g. 0x03f00000."
+            )
+        return mask
 
     def _board_mask_hint(self) -> None:
         mask = self._board_mask_value()
         self.board_mask_tiles.setText("invalid" if mask is None else tile_list(mask))
 
     def board_apply_mask(self) -> None:
-        mask = self._board_mask_value()
+        mask = self._require_mask("Tile mask")
         if mask is None:
             return
         answer = QtWidgets.QMessageBox.question(
@@ -1945,7 +2011,7 @@ class MainWindow(QtWidgets.QMainWindow):
             )
 
     def board_full_bringup(self) -> None:
-        mask = self._board_mask_value()
+        mask = self._require_mask("Full bring-up")
         if mask is None:
             return
         if not self._board_confirm(

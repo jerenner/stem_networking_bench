@@ -91,7 +91,8 @@ class RunTest(unittest.TestCase):
         self.assertIn("SSH failed", results[-1].detail)
 
     def test_known_adc_phase_readback_error_is_accepted(self):
-        reply = "Error: update board 2, register 858(-2)\nError: update board 2, register 860(-2)\n"
+        reply = ("Error: update board 2, register 858(-2)\nError: update board 2, register 860(-2)\n"
+                 "Error: soft reset 255(-2)\n")  # the real reply of 2026-10-30
         rec = Recorder({"dsh adc phase all all -9000.0": (0, reply)})
         results, _ = run(d.plan_power_up(d.Settings()), rec)
         self.assertTrue(all(r.ok for r in results))

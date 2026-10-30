@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 import unittest
 
@@ -12,7 +13,7 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from mock_stem_daq import handle, initial_state
-from stem_daq_gui import MainWindow, decode_product, operation_text, plan_alignment
+from stem_daq_gui import MainWindow, decode_product, operation_text, plan_alignment, step_log_text
 
 
 class ControlProtocolTest(unittest.TestCase):
@@ -234,12 +235,75 @@ class CameraControlTest(unittest.TestCase):
         MainWindow._update_instrument(host, dry)
         self.assertIn("DRY RUN", host.camera_control.title())
 
+    def test_step_log_shows_steps_errors_and_known_replies(self):
+        text = step_log_text({"name": "camera.power_up", "id": "op-00003", "state": "running", "step": "bias avdd 2.5",
+                              "steps": [{"name": "start.sh", "ok": True, "seconds": 33.1, "detail": "exit 0 (not checked)"},
+                                        {"name": "ADC phase -9000.0 ps", "ok": True, "seconds": 1.1, "detail": "ok",
+                                         "reply": "Error: soft reset 255(-2)"}]})
+        self.assertIn(" 1 ok    33.1s  start.sh  [exit 0 (not checked)]", text)
+        self.assertIn("reply: Error: soft reset 255(-2)", text)
+        self.assertTrue(text.endswith("... bias avdd 2.5"))
+
     def test_operation_text_lists_failed_steps(self):
         text = operation_text({"name": "detector.resync", "state": "failed", "error": "slave [3]",
                                "steps": [{"name": "ADC 0x04 0x0000", "ok": True},
                                          {"name": "HTG-940 rx_valid on enabled tiles", "ok": False}]})
         self.assertEqual(text, "detector.resync: failed (failed steps: HTG-940 rx_valid on enabled tiles)\nslave [3]")
         self.assertEqual(operation_text({}), "No instrument operation")
+
+
+class BoardJobTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def window(self):
+        w = MainWindow("tcp://127.0.0.1:1", "tcp://127.0.0.1:2", "stem/", 1.0, True,
+                       {"host": "x", "repo": "x", "archive_dir": "x", "container_dir": "x"}, None)
+        w.board_options = {"master": ("h", "ip"), "slave": ("h", "ip"), "daq_server": "localhost", "receivers": []}
+        w._board_ops = lambda board, *ops: [{"0x0420": 0}]
+        w._show_board_status = lambda status, t: None
+        self.addCleanup(w.close)
+        return w
+
+    def test_pasted_mask_with_invisible_characters_is_read(self):
+        w = self.window()
+        w.board_mask.setText("\u200b0x03f00000\u00a0 ")
+        self.assertEqual(w._board_mask_value(), 0x03F00000)
+        w.board_mask.setText("03f00000")
+        self.assertIsNone(w._board_mask_value())
+        fresh = MainWindow("tcp://127.0.0.1:1", "tcp://127.0.0.1:2", "stem/", 1.0, True, None, None)
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.board_mask.text(), "0x03f00000")
+
+    def test_user_job_during_refresh_is_queued_then_run(self):
+        w = self.window()
+        ran = []
+        w.board_busy, w.board_busy_title = True, ""  # a silent refresh is running
+        w._board_job("Full bring-up", lambda log: ran.append(1))
+        self.assertIsNotNone(w.board_pending)
+        self.assertIn("queued: Full bring-up", w.board_log.toPlainText())
+        w.on_board_result({"kind": "done", "title": "", "ok": True, "status": {}, "t": 0})
+        self.assertIsNone(w.board_pending)
+        deadline = time.monotonic() + 2
+        while not ran and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(ran, [1])
+
+    def test_user_job_during_another_user_job_is_refused_visibly(self):
+        w = self.window()
+        w.board_busy, w.board_busy_title = True, "Align frames"
+        w._board_job("Full bring-up", lambda log: None)
+        self.assertIsNone(w.board_pending)
+        self.assertIn("not started: Full bring-up (busy with Align frames)", w.board_log.toPlainText())
+
+    def test_refresh_does_not_disable_buttons(self):
+        w = self.window()
+        for button in w.board_buttons:
+            button.setEnabled(True)
+        w._board_job("", lambda log: time.sleep(0.2))
+        self.assertTrue(all(button.isEnabled() for button in w.board_buttons))
 
 
 def link_rows(positions: dict[int, int], conf: float = 3.0, edges: dict | None = None) -> list[dict]:

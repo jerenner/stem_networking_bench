@@ -90,10 +90,11 @@ def plan_power_up(s: Settings) -> list[Step]:
                   for dev in range(1, 7)]
     steps += [
         Step("sensor_adc_config.sh", "sensor_adc_config.sh", check=False),
-        # one ADC card's register read-back is broken: it prints "Error: update board N, register R(-2)" but the
-        # phase is applied (2026-09-29; board 1 then, board 2 after the 2026-10-30 card move)
+        # one ADC card's register read-back is broken: it prints "Error: update board N, register R(-2)" and
+        # "Error: soft reset 255(-2)", but the phase is applied (2026-09-29; board 1 then, board 2 after the
+        # 2026-10-30 card move; both lines also in every legacy power-up)
         dsh(f"ADC phase {s.adc_phase_ps:.1f} ps", f"adc phase all all {s.adc_phase_ps:.1f}",
-            allowed_errors=(r"Error: update board \d+, register \d+\(-2\)",)),
+            allowed_errors=(r"Error: (update board \d+, register \d+|soft reset \d+)\(-2\)",)),
         dsh("ADC ramp mode off (0x04)", "adc write all all 0x04 0x0000"),
         dsh("ADC ramp mode off (0x02)", "adc write all all 0x02 0x0000"),
     ]
@@ -139,6 +140,13 @@ class StepResult:
     detail: str = ""
     output: str = field(default="", repr=False)
 
+    def excerpt(self, limit: int = 300) -> str:
+        """Last meaningful lines of the camera reply (SSH banner noise dropped)."""
+        lines = [line.strip() for line in self.output.splitlines()
+                 if line.strip() and "Pseudo-terminal will not be allocated" not in line]
+        text = " | ".join(lines[-4:])
+        return text[-limit:]
+
 
 def judge(step: Step, returncode: int, output: str) -> tuple[bool, str]:
     if returncode == 255:
@@ -154,9 +162,10 @@ def judge(step: Step, returncode: int, output: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def run_plan(steps: list[Step], run_line, log=print, sleep=time.sleep, stop=lambda: False) -> list[StepResult]:
+def run_plan(steps: list[Step], run_line, log=print, sleep=time.sleep, stop=lambda: False,
+             on_result=lambda result: None) -> list[StepResult]:
     """run_line(line) -> (returncode, combined output). Non-fatal failures are reported and the sequence continues
-    (as the legacy server did); a fatal failure, SSH failure or stop() ends it."""
+    (as the legacy server did); a fatal failure, SSH failure or stop() ends it. on_result(result) after each step."""
     results = []
     for index, step in enumerate(steps, 1):
         if stop():
@@ -171,6 +180,7 @@ def run_plan(steps: list[Step], run_line, log=print, sleep=time.sleep, stop=lamb
             sleep(step.pause_s)
         result = StepResult(step.name, ok, time.monotonic() - t0, detail, output)
         results.append(result)
+        on_result(result)
         log("[%2d/%d] %-44s %s  %.1f s" % (index, len(steps), step.name, "ok  " if ok else "FAIL", result.seconds)
             + ("" if ok else "  " + detail))
         if not ok and (step.fatal or detail.startswith("SSH failed")):
