@@ -103,6 +103,60 @@ def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
 COLUMN_MAPS = _load_column_maps()
 
 
+def _signed(value: int, period: int) -> int:
+    value %= period
+    return value - period if value > period // 2 else value
+
+
+def plan_alignment(
+    rows: list[dict],
+    deskew_now: list[int],
+    mask: int,
+    tolerance: int = 1,
+    max_deskew: int = 63,
+    min_confidence: float = 1.5,
+) -> dict:
+    """Coarse + per-link fine deskew for one board from a find_pattern_rows.py --json measurement.
+
+    rows: {"link", "pos", "period", "conf", "edge"} per link; pos = pattern-row start in samples, signed mod period
+    (8192 CORE, 2048 ZLP: 4 read passes per frame). The CORE median is the reference, so each ZLP link is taken in
+    the 2048 window around it. A link's intrinsic offset is pos + its current deskew (deskew d moves a link d
+    samples earlier). New deskew = intrinsic - board minimum; coarse = board minimum (drop that many samples).
+    """
+    enabled = [link for link in range(30) if not mask >> link & 1]
+    by_link = {r["link"]: r for r in rows if r["link"] in enabled}
+    problems = [f"l{link} enabled but no data" for link in enabled if link not in by_link]
+    core = [r["pos"] for link, r in by_link.items() if link >= 6]
+    if not core:
+        return {"problems": problems + ["no CORE link to use as reference"]}
+    ref = core[0] + int(np.median([_signed(p - core[0], 8192) for p in core]))
+    offsets, intrinsic = {}, {}
+    for link, r in sorted(by_link.items()):
+        edge = r.get("edge")
+        edge_agrees = edge is not None and abs(_signed(edge - r["pos"], r["period"])) <= 3
+        if r["conf"] < min_confidence and not edge_agrees:
+            problems.append(f"l{link} unreliable (confidence {r['conf']:.2f}, edge {edge})")
+            continue
+        offsets[link] = ref + _signed(r["pos"] - ref, r["period"])
+        intrinsic[link] = offsets[link] + deskew_now[link]
+    if not intrinsic:
+        return {"problems": problems + ["no usable link"]}
+    low = min(intrinsic.values())
+    deskew = list(deskew_now)
+    for link, value in intrinsic.items():
+        deskew[link] = value - low
+    too_big = {link: deskew[link] for link in intrinsic if deskew[link] > max_deskew}
+    if too_big:
+        problems.append(f"deskew above {max_deskew}: {too_big}")
+    return {
+        "problems": problems,
+        "aligned": all(abs(v) <= tolerance for v in offsets.values()),
+        "offsets": offsets,
+        "coarse": low % 8192,
+        "deskew": deskew,
+    }
+
+
 STAGES = [
     "raw",
     "dark_subtracted",
@@ -339,6 +393,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_status: dict[str, dict | None] = {}
         self.board_last_frame: dict[str, tuple[float, int]] = {}
         self.board_restarts_at_dark: dict[str, int] | None = None
+        self.aligned_since_dark = False  # coarse/deskew changed by "Align frames" after the dark
+        self.control_endpoint = control_endpoint
         self.board_result.connect(self.on_board_result)
         self.setWindowTitle(
             "STEM DAQ Control" if controls_only else "STEM DAQ Console"
@@ -858,6 +914,23 @@ class MainWindow(QtWidgets.QMainWindow):
         bringup_layout.addWidget(self.board_bringup_button)
         layout.addWidget(bringup)
 
+        align = QtWidgets.QGroupBox("Frame alignment")
+        align_layout = QtWidgets.QVBoxLayout(align)
+        note = QtWidgets.QLabel(
+            "Automatic: raw burst -> pattern-row position of every enabled link (on the RX host) -> "
+            "per-link fine deskew + coarse per board + slave frame-link resync, repeated until every "
+            "link is at sample 0 +-1 (at most 4 rounds, ~1 min each). Needs a running acquisition; "
+            "invalidates the dark."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("subtitle")
+        align_layout.addWidget(note)
+        self.board_align_button = QtWidgets.QPushButton("Align frames (automatic)")
+        self.board_align_button.setObjectName("danger")
+        self.board_align_button.clicked.connect(self.board_align)
+        align_layout.addWidget(self.board_align_button)
+        layout.addWidget(align)
+
         regs = QtWidgets.QGroupBox("Register access")
         grid = QtWidgets.QGridLayout(regs)
         self.board_reg_board = combo(list(BOARDS) + ["both"])
@@ -889,6 +962,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board_clear_button,
             self.board_mask_button,
             self.board_bringup_button,
+            self.board_align_button,
             self.board_read_button,
             self.board_write_button,
         ]
@@ -1299,6 +1373,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "saved_burst": {key: burst[key] for key in self.BURST_KEYS if key in burst},
         }
         self.board_restarts_at_dark = self._board_restart_counts()
+        self.aligned_since_dark = False
         self._update_dark_warning()
         self.dark_button.setEnabled(False)
         self._dark_status(f"Capturing raw bursts ({stamp})")
@@ -1354,6 +1429,7 @@ class MainWindow(QtWidgets.QMainWindow):
         path = f"{o['container_dir'].rstrip('/')}/{name}"
         self.dark_job = {"stage": "loading", "stamp": name, "container_path": path}
         self.board_restarts_at_dark = self._board_restart_counts()
+        self.aligned_since_dark = False
         self._update_dark_warning()
         self.dark_button.setEnabled(False)
         self._dark_status(f"Loading {path}")
@@ -1599,18 +1675,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_dark_warning(self) -> None:
         now = self._board_restart_counts()
-        stale = (
+        restarted = (
             self.board_restarts_at_dark is not None
             and now is not None
             and now != self.board_restarts_at_dark
         )
-        self.dark_warning.setText(
-            "FPGA boards restarted since this dark was taken (restart counter "
-            f"{self.board_restarts_at_dark} -> {now}): take a new dark."
-            if stale
-            else ""
-        )
-        self.dark_warning.setVisible(stale)
+        if restarted:
+            text = (
+                "FPGA boards restarted since this dark was taken (restart counter "
+                f"{self.board_restarts_at_dark} -> {now}): take a new dark."
+            )
+        elif self.aligned_since_dark:
+            text = "Frame alignment changed since this dark was taken: take a new dark."
+        else:
+            text = ""
+        self.dark_warning.setText(text)
+        self.dark_warning.setVisible(bool(text))
 
     def _show_board_status(self, status: dict, t: float) -> None:
         self.board_status = status
@@ -1827,6 +1907,126 @@ class MainWindow(QtWidgets.QMainWindow):
             self._restart_and_link(log)
 
         self._board_job("Full bring-up", steps)
+
+    # ---- Frame alignment: burst -> find_pattern_rows.py --json on the RX host -> plan_alignment -> apply.
+
+    def _control_call(self, request: dict, timeout_ms: int = 5000) -> dict:
+        """One request on a private REQ socket (worker threads must not share the control worker's)."""
+        socket = zmq.Context.instance().socket(zmq.REQ)
+        socket.setsockopt(zmq.LINGER, 0)
+        socket.setsockopt(zmq.RCVTIMEO, timeout_ms)
+        socket.setsockopt(zmq.SNDTIMEO, timeout_ms)
+        try:
+            socket.connect(self.control_endpoint)
+            socket.send_json(request)
+            return socket.recv_json()
+        finally:
+            socket.close()
+
+    def _align_measure(self, log, tag: str, saved_burst: dict, receivers: int) -> dict:
+        o = self.dark_options
+        archive, container = o["archive_dir"].rstrip("/"), o["container_dir"].rstrip("/")
+        writer = self._control_call({"command": "get_state"})["burst_writer"]
+        if writer.get("armed") or writer.get("busy"):
+            raise RuntimeError("a burst is armed or being written; wait or disarm it first")
+        baseline = int(writer["stats"]["captures_written"])
+        self._control_call({"command": "set_runtime", "burst_writer": {
+            "action": "arm",
+            "processing_stage": "raw",
+            "filepath_template": f"{container}/raw/align_{tag}_rx{{receiver}}_{{capture}}_{{stage}}.h5",
+            "buckets_per_capture": 1,
+            "capture_count": 1,
+            "rearm_after_write": False,
+            "strict_complete": False,
+        }})
+        try:
+            deadline = time.monotonic() + 90
+            while True:
+                time.sleep(1.0)
+                writer = self._control_call({"command": "get_state"})["burst_writer"]
+                written = int(writer["stats"]["captures_written"]) - baseline
+                if written >= receivers and not writer.get("armed") and not writer.get("busy"):
+                    break
+                if time.monotonic() > deadline:
+                    self._control_call({"command": "set_runtime", "burst_writer": {"action": "abort"}})
+                    raise RuntimeError(f"only {written}/{receivers} bursts written in 90 s")
+        finally:
+            self._control_call({"command": "set_runtime", "burst_writer": dict(saved_burst)})
+        files = f"{archive}/raw/align_{tag}_rx*_raw.h5"
+        run = self._board_ssh(
+            o["host"],
+            f"cd {o['repo']} && f=$(ls {files} | head -1) && "
+            f"python3 scripts/align/find_pattern_rows.py --json \"$f\"; rc=$?; rm -f {files}; exit $rc",
+            timeout=300,
+        )
+        lines = run.stdout.strip().splitlines()
+        result = json.loads(lines[-1]) if lines and lines[-1].startswith("{") else {
+            "ok": False, "error": run.stderr.strip()[-300:] or "no output"
+        }
+        if not result.get("ok"):
+            raise RuntimeError(f"measurement failed: {result.get('error')}")
+        log(f"burst: {result['frames']} complete frames, coverage {result['coverage']:.3f}")
+        return result["boards"]
+
+    def board_align(self) -> None:
+        state = getattr(self, "last_state", None)
+        burst = (state or {}).get("burst_writer", {})
+        if not self.acquisition_running or not burst.get("capability_enabled", True):
+            QtWidgets.QMessageBox.warning(
+                self, "Align frames", "Acquisition must be running with the burst writer allocated."
+            )
+            return
+        if not self._board_confirm(
+            "Align frames",
+            "Measure the pattern row of every enabled link and align both boards to sample 0 "
+            "(fine deskew per link, coarse per board, slave frame-link resync), repeating until "
+            "aligned.\n\nData is interrupted briefly at every coarse step.",
+        ):
+            return
+        saved_burst = {key: burst[key] for key in self.BURST_KEYS if key in burst}
+        receivers = int(state.get("effective_config", {}).get("num_receivers", 2))
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+
+        def steps(log) -> None:
+            for attempt in range(1, 5):
+                deskew_now = {
+                    b: self._board_ops(b, *[f"read:{0x0400 + i:#06x}" for i in range(30)]) for b in BOARDS
+                }
+                masks = {b: self._board_ops(b, "read:0x0420")[0] for b in BOARDS}
+                rows = self._align_measure(log, f"{stamp}_{attempt}", saved_burst, receivers)
+                plans = {b: plan_alignment(rows[b], deskew_now[b], masks[b]) for b in BOARDS}
+                for b, plan in plans.items():
+                    if plan["problems"]:
+                        raise RuntimeError(f"{b}: " + "; ".join(plan["problems"]))
+                    offsets = plan["offsets"]
+                    worst = max(offsets, key=lambda link: abs(offsets[link]))
+                    log(f"round {attempt} {b}: offsets {min(offsets.values()):+d}..{max(offsets.values()):+d} "
+                        f"(worst l{worst} {offsets[worst]:+d}) over {len(offsets)} links")
+                if all(plan["aligned"] for plan in plans.values()):
+                    log("all enabled links at sample 0 +-1"
+                        + ("" if attempt > 1 else " (nothing changed)"))
+                    return
+                if attempt == 4:
+                    raise RuntimeError("not aligned after 4 rounds")
+                coarse_any = False
+                for b, plan in plans.items():
+                    changed = [
+                        f"write:{0x0400 + i:#06x}:{plan['deskew'][i]}"
+                        for i in range(30) if plan["deskew"][i] != deskew_now[b][i]
+                    ]
+                    if changed:
+                        self._board_ops(b, *changed)
+                    log(f"{b}: deskew " + " ".join(str(v) for v in plan["deskew"]))
+                    if plan["coarse"]:
+                        self._board_ops(b, f"coarse:{plan['coarse']}")
+                        coarse_any = True
+                        log(f"{b}: coarse {plan['coarse']} samples")
+                self.aligned_since_dark = True
+                if coarse_any:
+                    self._link_resync(log)
+                time.sleep(3.0)
+
+        self._board_job("Align frames", steps)
 
     def board_register(self, write: bool) -> None:
         board = self.board_reg_board.currentText()

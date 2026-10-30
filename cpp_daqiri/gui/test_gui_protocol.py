@@ -12,7 +12,7 @@ import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from mock_stem_daq import handle, initial_state
-from stem_daq_gui import MainWindow, decode_product
+from stem_daq_gui import MainWindow, decode_product, plan_alignment
 
 
 class ControlProtocolTest(unittest.TestCase):
@@ -181,6 +181,55 @@ class InstrumentPanelTest(unittest.TestCase):
         finally:
             panel.close()
             host.close()
+
+
+def link_rows(positions: dict[int, int], conf: float = 3.0, edges: dict | None = None) -> list[dict]:
+    return [
+        {"link": link, "pos": pos, "period": 2048 if link < 6 else 8192, "conf": conf,
+         "edge": (edges or {}).get(link, pos)}
+        for link, pos in positions.items()
+    ]
+
+
+def all_but(*links: int) -> int:
+    return 0x3FFFFFFF & ~sum(1 << link for link in links)
+
+
+class AlignmentPlanTest(unittest.TestCase):
+    def test_power_cycle_case_uses_core_as_reference_for_zlp(self) -> None:
+        # 2026-10-30 after a power cycle: CORE ~+1690..+1703, ZLP reported mod 2048 (-355 == +1693)
+        positions = {0: -355, 3: -350, 6: 1696, 7: 1690, 16: 1702, 29: 1702}
+        plan = plan_alignment(link_rows(positions), [0] * 30, all_but(*positions))
+        self.assertEqual(plan["problems"], [])
+        self.assertFalse(plan["aligned"])
+        self.assertEqual(plan["offsets"][0], 1693)
+        self.assertEqual(plan["coarse"], 1690)
+        self.assertEqual([plan["deskew"][link] for link in positions], [3, 8, 6, 0, 12, 12])
+
+    def test_current_deskew_counts_and_aligned_board_is_reported(self) -> None:
+        deskew = [0] * 30
+        deskew[7] = 5
+        plan = plan_alignment(link_rows({6: 0, 7: 1, 8: -1}), deskew, all_but(6, 7, 8))
+        self.assertTrue(plan["aligned"])
+        self.assertEqual(plan["coarse"], 8191)  # minimum intrinsic -1: drop 8191 = move 1 later
+        self.assertEqual(plan["deskew"][6:9], [1, 7, 0])
+
+    def test_unreliable_or_missing_links_are_reported(self) -> None:
+        rows = link_rows({6: 4, 7: 9}, conf=1.2, edges={6: 4, 7: 40})
+        plan = plan_alignment(rows, [0] * 30, all_but(6, 7, 8))
+        self.assertIn("l8 enabled but no data", plan["problems"])
+        self.assertTrue(any(p.startswith("l7 unreliable") for p in plan["problems"]))
+        self.assertFalse(any(p.startswith("l6") for p in plan["problems"]))
+
+    def test_wrap_around_frame_edge(self) -> None:
+        plan = plan_alignment(link_rows({6: 4095, 7: -4095}), [0] * 30, all_but(6, 7))
+        self.assertEqual(plan["problems"], [])
+        self.assertEqual(sorted(plan["offsets"].values()), [4095, 4097])
+        self.assertEqual(plan["deskew"][6:8], [0, 2])
+
+    def test_deskew_range_is_checked(self) -> None:
+        plan = plan_alignment(link_rows({6: 0, 7: 100}), [0] * 30, all_but(6, 7))
+        self.assertTrue(any("deskew above 63" in p for p in plan["problems"]))
 
 
 if __name__ == "__main__":

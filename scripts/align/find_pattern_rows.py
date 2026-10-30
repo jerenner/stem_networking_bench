@@ -150,14 +150,19 @@ def link_blocks(frame: np.ndarray, half: int):
             yield link, block, per, period
 
 
+def measure_links(frame: np.ndarray, half: int) -> list[tuple]:
+    """(link, offset, sign, confidence, edge) per link present in one half; offsets signed mod the link period."""
+    rows = []
+    for link, block, per, period in link_blocks(frame, half):
+        start, sign, conf = pattern_position(block, per)
+        edge, _ = pattern_start(block, per)
+        rows.append((link, signed(start, period), sign, conf, None if edge is None else signed(edge, period)))
+    return rows
+
+
 def report_deskew(frame: np.ndarray, deskew_now: dict | None, min_confidence: float) -> None:
     for half, board in ((0, "master"), (1, "slave")):
-        rows = []
-        for link, block, per, period in link_blocks(frame, half):
-            start, sign, conf = pattern_position(block, per)
-            edge, _ = pattern_start(block, per)
-            rows.append((link, signed(start, period), sign, conf,
-                         None if edge is None else signed(edge, period)))
+        rows = measure_links(frame, half)
         ok = [r for r in rows if r[3] >= min_confidence]
         print(f"{board}: pattern-row positions (offset from sample 0; confidence = peak / runner-up; edge = BLR cross-check)")
         for link, off, sign, conf, edge in rows:
@@ -217,6 +222,8 @@ def main() -> None:
     ap.add_argument("--deskew", action="store_true", help="pattern-row signature per link + proposed fine deskew")
     ap.add_argument("--deskew-now", help="current deskew as JSON {\"master\": [30 values], \"slave\": [30 values]}")
     ap.add_argument("--min-confidence", type=float, default=1.5)
+    ap.add_argument("--json", action="store_true",
+                    help="print one JSON line with the per-link measurement (for the GUI alignment)")
     o = ap.parse_args()
     with h5py.File(o.burst, "r") as f:
         ds = f[o.dataset]
@@ -226,9 +233,20 @@ def main() -> None:
         sel = np.flatnonzero(cov >= cov.max() - 0.002)[: o.frames]
         mean = np.mean([ds[int(i)].astype(np.float32) for i in sel], axis=0)
         first = int(ds.attrs.get("first_frame", -1))
-    print(f"{o.burst}: first_frame {first}, {len(sel)} complete frames averaged, coverage {cov.max():.3f}, "
-          f"flips undone {flips}, layout v{layout}")
+    if not o.json:
+        print(f"{o.burst}: first_frame {first}, {len(sel)} complete frames averaged, coverage {cov.max():.3f}, "
+              f"flips undone {flips}, layout v{layout}")
     frame = unflip(mean, flips, layout)
+    if o.json:
+        import json
+
+        boards = {board: [{"link": link, "pos": off, "period": 2048 if link < 6 else 8192, "sign": sign,
+                           "conf": round(conf, 3), "edge": edge}
+                          for link, off, sign, conf, edge in measure_links(frame, half)]
+                  for half, board in ((0, "master"), (1, "slave"))}
+        print(json.dumps({"ok": True, "burst": o.burst, "first_frame": first, "frames": len(sel),
+                          "coverage": round(float(cov.max()), 4), "boards": boards}))
+        return
     if o.deskew:
         import json
 
