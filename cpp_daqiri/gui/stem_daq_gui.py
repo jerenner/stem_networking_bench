@@ -37,6 +37,7 @@ SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
+import tile_ids  # noqa: E402  (FPGA tile masks <-> receiver expected_tile_ids)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
 
@@ -78,6 +79,8 @@ def _load_column_maps() -> dict[str, dict]:
                 ops["V"] = np.array(entry["vflip_columns"], dtype=int)
             maps[name] = {"columns": columns, "row_ops": ops,
                           "zlp_sum_passes": bool(entry.get("zlp_sum_passes"))}
+    for name in data.get("hidden_in_gui", []):  # kept in the file (data, 10b fallback) but not offered in the selector
+        maps.pop(name, None)
     return maps
 
 
@@ -565,10 +568,16 @@ class MainWindow(QtWidgets.QMainWindow):
         tools.addWidget(self.auto_levels)
         tools.addWidget(QtWidgets.QLabel("Column map"))
         self.column_map = combo(["Off"] + sorted(COLUMN_MAPS, reverse=True))
+        if "10c" in COLUMN_MAPS:  # default for build10c
+            self.column_map.setCurrentText("10c")
+        self.column_map.setMinimumWidth(220)  # wider selector and pull-down list
+        self.column_map.view().setMinimumWidth(220)
+        self.column_map.setMinimumContentsLength(14)
+        self.column_map.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.column_map.setToolTip(
             "Display only: reorder the CORE columns by JESD lane (64 columns) as measured from a "
-            "light line (sensor_column_map.json). H1 and H2 are left-right mirror images; masked "
-            "lanes are placed by guess. Files and dark subtraction are unchanged."
+            "light line (sensor_column_map.json). '10c' is the map for firmware build10c. "
+            "Files and dark subtraction are unchanged."
         )
         self.column_map.currentIndexChanged.connect(self.refresh_view)
         tools.addWidget(self.column_map)
@@ -1004,10 +1013,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         mask = QtWidgets.QGroupBox("Tile mask (both boards)")
         form = QtWidgets.QFormLayout(mask)
-        self.board_mask = add_row(form, "Disable mask", QtWidgets.QLineEdit("0x03f00000"))
+        self.board_mask = add_row(form, "Disable mask", QtWidgets.QLineEdit("0"))
         self.board_mask.setToolTip(
-            "bit i = tile i ignored; 0x03f00000 = tiles 20-25 (CORE3 card moved to CORE4 on 2026-10-30; "
-            "before: 0x3c030000)"
+            "bit i = tile i ignored (tiles that are always disabled). 0 = none: with 'Auto mask' ticked in Full "
+            "bring-up the tiles that do not lock are discovered and masked per board (today: 20-25, "
+            "0x03f00000). 'Apply mask to both boards' applies exactly this value to both boards, so with 0 it "
+            "enables every tile."
         )
         self.board_mask.textChanged.connect(self._board_mask_hint)
         self.board_mask_tiles = QtWidgets.QLabel("")
@@ -1016,6 +1027,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_mask_button = QtWidgets.QPushButton("Apply mask to both boards")
         self.board_mask_button.clicked.connect(self.board_apply_mask)
         form.addRow(self.board_mask_button)
+        self.board_sync_button = QtWidgets.QPushButton("Sync receiver tiles to FPGA masks")
+        self.board_sync_button.setToolTip(
+            "Reads both boards' masks, sets the receiver's expected_tile_ids to the tiles that are not masked "
+            "(master i -> i, slave i -> 128+i) and restarts the receiver, so it no longer waits for masked tiles. "
+            "Needs a running acquisition. Retake the dark afterwards."
+        )
+        self.board_sync_button.clicked.connect(self.board_sync_receiver)
+        form.addRow(self.board_sync_button)
         layout.addWidget(mask)
 
         bringup = QtWidgets.QGroupBox("After a power cycle")
@@ -1023,7 +1042,8 @@ class MainWindow(QtWidgets.QMainWindow):
         note = QtWidgets.QLabel(
             "Pings all 32 receiver/board paths, masks all tiles, resyncs the ADCs (DoEELS instrument "
             "service if it offers it, else resync_once on the old DAQ server), applies the mask above, then restarts both "
-            "boards, resyncs the frame link and (if ticked) aligns the frames. Takes about 2-4 minutes."
+            "boards, resyncs the frame link and (if ticked) aligns the frames. Options: Auto mask disables tiles that do "
+            "not lock (per board); Sync receiver and Align frames need a running acquisition. Takes about 2-4 minutes."
         )
         note.setWordWrap(True)
         note.setObjectName("subtitle")
@@ -1031,9 +1051,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_bringup_button = QtWidgets.QPushButton("Full bring-up (ADC resync)")
         self.board_bringup_button.setObjectName("danger")
         self.board_bringup_button.clicked.connect(self.board_full_bringup)
-        self.board_bringup_align = QtWidgets.QCheckBox("Align frames afterwards (needs a running acquisition)")
+        self.board_bringup_align = QtWidgets.QCheckBox("Align frames afterwards")
+        self.board_bringup_align.setToolTip("Needs a running acquisition (skipped with a log line otherwise).")
         self.board_bringup_align.setChecked(True)
         bringup_layout.addWidget(self.board_bringup_align)
+        self.board_bringup_auto = QtWidgets.QCheckBox("Auto mask (tiles that do not lock)")
+        self.board_bringup_auto.setToolTip(
+            "Disable, per board, the tiles that still have no JESD lock after the 3 resyncs (instead of failing). "
+            "The mask above then means 'always disabled'; set it to 0 to discover everything. Refuses if a board has "
+            "no locked tile at all (camera off / cables)."
+        )
+        self.board_bringup_auto.setChecked(True)
+        bringup_layout.addWidget(self.board_bringup_auto)
+        self.board_bringup_sync = QtWidgets.QCheckBox("Sync receiver tiles afterwards (restarts it)")
+        self.board_bringup_sync.setToolTip(
+            "Set the receiver's expected tiles to the tiles that are not masked and restart the receiver; "
+            "needs a running acquisition."
+        )
+        self.board_bringup_sync.setChecked(True)
+        bringup_layout.addWidget(self.board_bringup_sync)
         bringup_layout.addWidget(self.board_bringup_button)
         layout.addWidget(bringup)
 
@@ -1084,6 +1120,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board_resync_button,
             self.board_clear_button,
             self.board_mask_button,
+            self.board_sync_button,
             self.board_bringup_button,
             self.board_align_button,
             self.board_read_button,
@@ -1097,7 +1134,7 @@ class MainWindow(QtWidgets.QMainWindow):
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(
-            QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         scroll.setWidget(content)
         return scroll
@@ -2037,6 +2074,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._board_job(f"Apply tile mask {mask:#010x}", steps)
 
+    def _sync_receiver_tiles(self, log) -> None:
+        """Receiver expected_tile_ids := tiles not masked on the boards (runs in a job thread)."""
+        tile_ids.sync_receiver_tiles(
+            lambda board: self._board_ops(board, "read:0x0420")[0], self._control_call, log
+        )
+
+    def board_sync_receiver(self) -> None:
+        if not self._board_confirm(
+            "Sync receiver tiles",
+            "Read both boards' tile masks, set the receiver's expected tiles to the tiles that are not "
+            "masked and RESTART the receiver (acquisition is interrupted for about a minute). "
+            "Retake the dark afterwards.",
+        ):
+            return
+        self._board_job("Sync receiver tiles", self._sync_receiver_tiles)
+
     def _ping_paths(self, log) -> None:
         targets = " ".join(str(i) for i in range(16, 24))
         failed = []
@@ -2066,11 +2119,14 @@ class MainWindow(QtWidgets.QMainWindow):
             "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, ADC resync "
             "(instrument service if available, else resync_once on the DAQ server), mask "
             f"{mask:#010x}, restart both boards, resync the frame link"
+            + (" (auto mask: tiles that do not lock get disabled per board)" if self.board_bringup_auto.isChecked() else "")
+            + (", sync the receiver's expected tiles (restarts the receiver)" if self.board_bringup_sync.isChecked() else "")
             + (", align frames." if self.board_bringup_align.isChecked() else "."),
         ):
             return
 
         def steps(log) -> None:
+            masks = {b: mask for b in BOARDS}
             self._ping_paths(log)
             for board in BOARDS:
                 self._board_ops(board, f"mask:{ALL_TILES:#x}")
@@ -2085,19 +2141,27 @@ class MainWindow(QtWidgets.QMainWindow):
                 else:
                     log(f"DAQ server: resync_once 30 (try {attempt}, ~45 s)")
                     self._daq_server("resync_once 30", 45)
-                unlocked = {
-                    b: ~self._board_ops(b, "read:0x0421")[0] & ~mask & ALL_TILES for b in BOARDS
-                }
+                rx_valid = {b: self._board_ops(b, "read:0x0421")[0] for b in BOARDS}
+                unlocked = {b: ~rx_valid[b] & ~mask & ALL_TILES for b in BOARDS}
                 if not any(unlocked.values()):
                     log("all enabled tiles locked on both boards")
                     break
                 log("not locked: " + ", ".join(f"{b} {tile_list(v)}" for b, v in unlocked.items() if v))
             else:
-                raise RuntimeError("enabled tiles still not locked after 3 resyncs (mask left at all tiles)")
+                if not auto_mask:
+                    raise RuntimeError("enabled tiles still not locked after 3 resyncs (mask left at all tiles)")
+                masks.update(tile_ids.discover_masks(mask, rx_valid))
+                for board in BOARDS:
+                    extra = masks[board] & ~mask & ALL_TILES
+                    log(f"{board}: auto-masked tiles {tile_list(extra)} (no JESD lock after 3 resyncs)")
             for board in BOARDS:
-                self._board_ops(board, f"mask:{mask:#x}")
-            log(f"mask {mask:#010x} applied")
+                self._board_ops(board, f"mask:{masks[board]:#x}")
+            log("mask applied: " + ", ".join(f"{b} {masks[b]:#010x}" for b in BOARDS))
+            if auto_mask and any(masks[b] & ~mask & ALL_TILES for b in BOARDS) and not sync:
+                log("note: the receiver still expects the old tile list; run 'Sync receiver tiles to FPGA masks'")
             self._restart_and_link(log)
+            if sync:
+                self._sync_receiver_tiles(log)
             if not align:
                 return
             if context is None:
@@ -2108,6 +2172,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._align_steps(log, context)
 
         align = self.board_bringup_align.isChecked()
+        sync = self.board_bringup_sync.isChecked()
+        auto_mask = self.board_bringup_auto.isChecked()
         context = self._align_context() if align else None
         instrument = (getattr(self, "last_state", None) or {}).get("instrument", {})
         service_resync = "detector.resync" in instrument.get("capabilities", {}).get("commands", [])

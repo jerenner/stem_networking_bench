@@ -275,7 +275,8 @@ class BoardJobTest(unittest.TestCase):
         self.assertIsNone(w._board_mask_value())
         fresh = MainWindow("tcp://127.0.0.1:1", "tcp://127.0.0.1:2", "stem/", 1.0, True, None, None)
         self.addCleanup(fresh.close)
-        self.assertEqual(fresh.board_mask.text(), "0x03f00000")
+        self.assertEqual(fresh.board_mask.text(), "0")  # default since 2026-11-02: nothing always disabled, Auto mask discovers
+        self.assertEqual(fresh._board_mask_value(), 0)
 
     def test_user_job_during_refresh_is_queued_then_run(self):
         w = self.window()
