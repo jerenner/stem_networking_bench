@@ -202,6 +202,26 @@ class OpsTests(unittest.TestCase):
         svc.handle({"command": "ops.bringup", "mask": "0x1"})
         self.assertEqual(svc.operation.state, "failed")
 
+    def test_named_dark_copies_to_every_host_then_applies(self):
+        copied = []
+        svc = self.make(dark_tools=(lambda: "dark_20261102_1.h5", lambda n, h: copied.append((n, h))))
+        self.assertEqual(svc.handle({"command": "ops.latest_dark"})["name"], "dark_20261102_1.h5")
+        for bad in ("x.h5", "dark_a/../b.h5", "dark_a.txt"):
+            self.assertFalse(svc.handle({"command": "ops.apply_dark", "name": bad})["ok"], bad)
+        self.assertEqual(copied, [])
+        self.assertTrue(svc.handle({"command": "ops.apply_dark", "name": "dark_20261102_1.h5"})["ok"])
+        self.assertEqual(svc.operation.state, "done", svc.operation.view())
+        self.assertEqual(copied, [("dark_20261102_1.h5", "rx"), ("dark_20261102_1.h5", "aux")])
+        self.assertEqual(self.aux.eff["processor"]["dark_frame_path"], "/data/darks/dark_20261102_1.h5")
+
+    def test_named_dark_copy_failure_applies_nothing(self):
+        def boom(n, h):
+            raise RuntimeError("md5 differs")
+        svc = self.make(dark_tools=(lambda: "d", boom))
+        svc.handle({"command": "ops.apply_dark", "name": "dark_1.h5"})
+        self.assertEqual(svc.operation.state, "failed")
+        self.assertNotIn("stage_restart", self.rx.log)
+
     def test_one_operation_at_a_time_and_abort(self):
         svc = self.make()
         svc.operation = ops.Operation("busy")
@@ -239,6 +259,8 @@ class BridgeOpsTests(unittest.TestCase):
     def test_build_requests(self):
         self.tags.set_string(ctl.OPS_ROOT + ":DarkPath", " /data/darks/d.h5 ")
         self.assertEqual(ctl.build_request("ops_apply_dark", self.tags), {"command": "ops.apply_dark", "path": "/data/darks/d.h5"})
+        self.tags.set_string(ctl.OPS_ROOT + ":DarkPath", "dark_20261102_1.h5")
+        self.assertEqual(ctl.build_request("ops_apply_dark", self.tags), {"command": "ops.apply_dark", "name": "dark_20261102_1.h5"})
         self.assertEqual(ctl.build_request("ops_bringup", self.tags), {"command": "ops.bringup", "mask": "0x03f00000"})
         self.assertEqual(ctl.build_request("ops_set_stage", self.tags)["stage"], "dark_subtracted")
         self.tags.set_string(ctl.OPS_ROOT + ":Stage", "bogus")

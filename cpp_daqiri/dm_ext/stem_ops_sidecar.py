@@ -10,6 +10,8 @@ Protocol (REQ/REP JSON on --listen, default tcp://127.0.0.1:15600):
   {"command":"ops.plan_masks"}                   -> read both boards' 0x0420/0x0421, say what the automatic mask WOULD be (read only)
   {"command":"ops.set_stage","stage":S}          -> set_runtime thinned_stream.processing_stage on every receiver
   {"command":"ops.apply_dark","path":P}          -> minimal stage+restart (dark) then stage dark_subtracted, per receiver, one by one
+  {"command":"ops.latest_dark"}                  -> newest dark_*.h5 name in the archive on the dark host (read only)
+  {"command":"ops.apply_dark","name":"dark_<stamp>.h5"}  -> same, but first copies that archive dark to every other receiver host (md5-checked)
   {"command":"ops.sync_tiles"}                   -> receivers expect exactly the tiles unmasked on the boards (restarts receivers)
   {"command":"ops.bringup","mask":"0x03f00000"}  -> runs scripts/fpga/tlbbtc_full_bringup.py (ping check, resync, mask, FIFO restart) and streams its log
   {"command":"ops.abort"}                        -> ask a running operation to stop at its next step boundary
@@ -25,12 +27,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for sub in ("scripts", os.path.join("scripts", "fpga")):
+for sub in ("scripts", os.path.join("scripts", "fpga"), os.path.join("scripts", "dark")):
     candidate = os.path.abspath(os.path.join(HERE, "..", "..", sub))
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
@@ -61,9 +64,10 @@ class OpsService:
     """receivers: {"rx": control_call, "aux": control_call}; read_regs(board) -> {"0x0420": int, "0x0421": int}."""
 
     def __init__(self, receivers, read_regs, allow_write=False, container_dark_dir="/data/darks",
-                 sleep=time.sleep, run_async=True, bringup_runner=None, site_path=None):
+                 sleep=time.sleep, run_async=True, bringup_runner=None, site_path=None, dark_tools=None):
         self.receivers, self.read_regs, self.allow_write = dict(receivers), read_regs, allow_write
         self.container_dark_dir, self.sleep, self.run_async = container_dark_dir, sleep, run_async
+        self.dark_tools = dark_tools  # (newest() -> name, copy(name, host_key)) or None
         self.bringup_runner, self.site_path = bringup_runner or run_script_lines, site_path
         self.operation, self._cache, self.use_cache = None, None, False
         self._lock = threading.Lock()
@@ -151,6 +155,32 @@ class OpsService:
                     raise RuntimeError(f"{name} rejected stage {stage}: {reply.get('error')}")
         return self._start("set_stage", body)
 
+    def latest_dark(self):
+        if not self.dark_tools:
+            return {"ok": False, "error": "no site/dark tools configured"}
+        return {"ok": True, "name": self.dark_tools[0]()}
+
+    def apply_dark_named(self, name):
+        """Archive dark by name: copy it to every receiver host first, then apply on all (needs dark_tools)."""
+        name = str(name).strip()
+        if not self.dark_tools:
+            return {"ok": False, "error": "no site/dark tools configured"}
+        if not re.fullmatch(r"dark_[0-9A-Za-z_\-]+\.h5", name):
+            return {"ok": False, "error": "dark name must look like dark_<stamp>.h5"}
+        path = f"{self.container_dark_dir}/{name}"
+
+        def body(op):
+            for host in self.receivers:
+                op.add(f"{host}: copying {name}")
+                self.dark_tools[1](name, host)
+            for host, call in self.receivers.items():
+                if op.abort:
+                    op.add("aborted before " + host)
+                    return
+                op.add(f"{host}: applying dark {path}")
+                receiver_ops.apply_dark(call, path, log=lambda t, n=host: op.add(f"{n}: {t}"), sleep=self.sleep)
+        return self._start("apply_dark", body)
+
     def apply_dark(self, path):
         path = str(path).strip()
         if not path.startswith(self.container_dark_dir + "/") or not path.endswith(".h5") or ".." in path:
@@ -207,7 +237,11 @@ class OpsService:
                 return self.plan_masks()
             if command == "ops.set_stage":
                 return self.set_stage(request.get("stage", ""))
+            if command == "ops.latest_dark":
+                return self.latest_dark()
             if command == "ops.apply_dark":
+                if request.get("name"):
+                    return self.apply_dark_named(request["name"])
                 return self.apply_dark(request.get("path", ""))
             if command == "ops.sync_tiles":
                 return self.sync_tiles()
@@ -247,6 +281,12 @@ def zmq_control_call(endpoint, timeout_ms=3000):
         finally:
             sock.close()
     return call
+
+
+def site_dark_tools(site):
+    """(newest, copy) bound to the site's dark host; copy_dark checks md5 and is a no-op for the dark host itself."""
+    import apply_dark as ad
+    return (lambda: ad.newest_dark(site)), (lambda name, host: ad.copy_dark(site, name, host))
 
 
 def site_read_regs(site):
@@ -293,7 +333,7 @@ def main(argv=None):
         receivers[name] = zmq_control_call(endpoint)
     import doeels_site
     site = doeels_site.load(args.site)
-    serve(OpsService(receivers, site_read_regs(site), allow_write=args.allow_write, site_path=args.site), args.listen)
+    serve(OpsService(receivers, site_read_regs(site), allow_write=args.allow_write, site_path=args.site, dark_tools=site_dark_tools(site)), args.listen)
 
 
 if __name__ == "__main__":

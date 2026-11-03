@@ -30,7 +30,7 @@ Nothing was run against hardware by this work (all tests use fakes; the only liv
 
 ## Tests
 `cd cpp_daqiri/dm_ext && PYTHONDONTWRITEBYTECODE=1 QT_QPA_PLATFORM=offscreen ../../../.venv/bin/python -m unittest test_dm_ext test_dm_control test_dm_viewer`
--> 44 tests, all pass (Josh's 27 originals unchanged + 17 new... see test_dm_ext.py): column map (incl. equality with the Qt GUI), ops read-only refusal,
+-> 46 tests, all pass (Josh's originals unchanged + new ones in test_dm_ext.py): column map (incl. equality with the Qt GUI), ops read-only refusal,
 write paths against fake receivers (dark on both, stop at first failure, tile sync, bring-up runner, abort, one-at-a-time), bridge routing
 (ops vs receiver, dead sidecar, no sidecar), palette consistency (every identifier/handler/command exists), real-ZMQ loopback, viewer with map + 2 receivers.
 Not testable here (no DM): the `.s` script actually compiling/rendering in GMS, `OKCancelDialog`, window behaviour. The `.s` additions copy Josh's patterns
@@ -41,7 +41,7 @@ and are brace/identifier-checked, but treat the first run in DM as the real test
    into the instrument service later keeps the same `ops.*` protocol.
 2. Writes are opt-in (`--allow-write`) and OK/Cancel-confirmed in the palette.
 3. `ops.bringup` reuses `tlbbtc_full_bringup.py` as a subprocess (mask default 0x03f00000); it does NOT do frame alignment (needs bursts, Qt GUI "Align frames").
-4. Dark: the palette takes a container path (`/data/darks/...h5`); TAKING a dark and copying it to both IGXs is not in DM yet (use the Qt GUI + `apply_dark.py`).
+4. Dark: the palette field takes either a container path (`/data/darks/...h5`, file must already be on each receiver) or a bare archive name `dark_<stamp>.h5`, which the sidecar first copies (md5-checked) to every receiver host and then applies. `ops.latest_dark` reports the newest archive dark. TAKING a dark is not in DM yet (use the Qt GUI).
 5. Both receivers get the same dark path; each needs the file in its own `/data/darks`.
 6. Display shows every receiver in its own window; no tile-merge of the two receivers (each receiver already gets all tiles).
 

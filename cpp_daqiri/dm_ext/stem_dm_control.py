@@ -110,7 +110,10 @@ def build_request(command, tags):
     if command == "ops_set_stage":
         return {"command": "ops.set_stage", "stage": _stage(tags.get_string(_field(OPS_ROOT, "Stage"), "dark_subtracted"), "ops stage")}
     if command == "ops_apply_dark":
-        return {"command": "ops.apply_dark", "path": tags.get_string(_field(OPS_ROOT, "DarkPath"), "").strip()}
+        value = tags.get_string(_field(OPS_ROOT, "DarkPath"), "").strip()
+        if value and not value.startswith("/"):  # a bare archive name: the sidecar copies it to every receiver host first
+            return {"command": "ops.apply_dark", "name": value}
+        return {"command": "ops.apply_dark", "path": value}
     if command == "ops_bringup":
         return {"command": "ops.bringup", "mask": tags.get_string(_field(OPS_ROOT, "Mask"), "0x03f00000").strip()}
 
