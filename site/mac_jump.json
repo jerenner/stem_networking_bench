@@ -1,0 +1,81 @@
+{
+  "_comment": "Rehearsal 2 (2026-11-02): the Mac (Wi-Fi 128.3.106.17 on this day, DHCP; user azrielgoldschmidt) is the supervisor's SSH jump host to the camera head (USB-Ethernet en6 = 192.168.111.20/24). IPv4 only.",
+  "site": "mac-as-camera-jump",
+  "hosts": {
+    "_comment": "ssh = alias given to ssh (map it to user/address/key in ~/.ssh/config); address = for the ZMQ endpoints. rx runs the supervisor + receiver.",
+    "rx": {
+      "ssh": "igx-daq2",
+      "address": "131.243.115.238"
+    },
+    "aux": {
+      "ssh": "igx-daq",
+      "address": "131.243.115.198"
+    }
+  },
+  "supervisor": {
+    "host": "rx",
+    "stream_port": 5556,
+    "control_port": 5557
+  },
+  "boards": {
+    "_comment": "HTG-940 1G slow control: board IP and the host whose second RJ45 is cabled to it",
+    "master": {
+      "ip": "192.168.1.128",
+      "host": "rx"
+    },
+    "slave": {
+      "ip": "192.168.1.129",
+      "host": "aux"
+    }
+  },
+  "receivers": {
+    "_comment": "100GE ports per host (for the ping check before readout starts) and their source address",
+    "rx": {
+      "ports": [
+        "enP5p3s0f0np0",
+        "enP5p3s0f1np1"
+      ],
+      "src_ip": "192.168.3.5"
+    },
+    "aux": {
+      "ports": [
+        "enP5p3s0f0np0",
+        "enP5p3s0f1np1"
+      ],
+      "src_ip": "192.168.3.3"
+    }
+  },
+  "board_data_ips": [
+    "192.168.3.16",
+    "192.168.3.17",
+    "192.168.3.18",
+    "192.168.3.19",
+    "192.168.3.20",
+    "192.168.3.21",
+    "192.168.3.22",
+    "192.168.3.23"
+  ],
+  "dark": {
+    "host": "rx",
+    "repo": "~/claude_work/stem_networking_bench",
+    "archive_dir": "~/jrenner/stem_daqiri_run/bursts/darks",
+    "container_dir": "/data/darks"
+  },
+  "camera_head": {
+    "address": "192.168.111.90",
+    "user": "root",
+    "_comment": "cabled to the jump host; the supervisor (rx) reaches it through that host with the mounted key",
+    "jump": {
+      "host": "128.3.106.17",
+      "user": "azrielgoldschmidt",
+      "port": 22
+    }
+  },
+  "daq_server": {
+    "_comment": "legacy stem4d_server (port 42003) for ADC resync when the instrument service lacks it; null = unused",
+    "host": null
+  },
+  "logs": {
+    "liveness_dir": "~/claude_work/liveness"
+  }
+}

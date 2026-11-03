@@ -40,8 +40,22 @@ cp site/example_new_site.json site/<site>.json
   <rx address>   igx-daq2
   <aux address>  igx-daq
   ```
-- **Time:** use the site's NTP if there is one (`timedatectl status`). Otherwise make igx-daq2 the time source for
-  igx-daq and the Arista (chrony `allow` on igx-daq2).
+- **Time (done at LBL 2026-11-02 as the pattern for a new site):** igx-daq2 is the site time server with chrony
+  (`apt-get install chrony`, which replaces systemd-timesyncd). `/etc/chrony/conf.d/tlbbtc.conf` on igx-daq2:
+  ```
+  allow <Arista management address>
+  allow <igx-daq address>
+  allow 192.168.3.0/24
+  local stratum 10
+  ```
+  The default Ubuntu pool stays as upstream; `local stratum 10` makes it serve its own clock when there is no internet.
+  igx-daq: chrony with `/etc/chrony/conf.d/tlbbtc.conf` = `server <igx-daq2 address> iburst prefer`. Arista:
+  `ntp server <igx-daq2 address> prefer`, `write memory`. Check: `chronyc sources` (igx-daq shows `^* igx-daq2`),
+  Arista `show ntp associations`. Time zones differ (igx-daq2 UTC, igx-daq US/Pacific): cosmetic.
+- **/etc/hosts:** igx-daq2 had NO `/etc/hosts`, so `localhost` resolved only through the LBL DNS. Give it the standard lines
+  (`127.0.0.1 localhost`, `127.0.1.1 igx-daq2`, `::1 localhost ip6-localhost ip6-loopback`) plus `<igx-daq address> igx-daq`;
+  igx-daq gets `<igx-daq2 address> igx-daq2`. Also record igx-daq's host keys under the short name in igx-daq2's
+  `~/.ssh/known_hosts` (compare the fingerprints with the ones already trusted).
 - The slow-control (`slowctl`) and 100GE profiles are unchanged.
 
 ## 3. SSH
@@ -60,6 +74,13 @@ cp site/example_new_site.json site/<site>.json
   Then `ssh-copy-id igx-daq2; ssh-copy-id igx-daq`.
 - **igx-daq2 → igx-daq** (slave board check inside the supervisor, liveness). Already authorized. Add a
   `Host igx-daq` block with the new address to igx-daq2's `~/.ssh/config`.
+  **Host keys by address:** `site_supervisor_config.py` writes igx-daq's *address* into the supervisor YAML as the
+  slave board's `ssh_host`, and the container checks host keys strictly. So igx-daq2's `~/.ssh/known_hosts` must
+  have igx-daq's keys under that address too, not only under its name; otherwise `detector.resync` ends with
+  "ADC resync done but not every enabled tile has rx_valid: slave No ED25519 host key is known for <address>" and
+  Full bring-up fails. Run once on igx-daq2 (check that the fingerprint is the one you already trust):
+  `ssh -o StrictHostKeyChecking=accept-new daquser@<aux address> true`. The file is bind-mounted into the
+  container, so no supervisor restart is needed as long as the file is appended to, not replaced.
 - **igx-daq2 → GUI computer** (camera jump host; the supervisor uses igx-daq2's `~/.ssh/id_rsa`):
   1. On the GUI computer, allow SSH logins. On macOS: System Settings → General → Sharing → **Remote Login**.
   2. Append igx-daq2's `~/.ssh/id_rsa.pub` to the GUI computer's `~/.ssh/authorized_keys`.
@@ -114,6 +135,40 @@ mothership2 cron line.
 
 No data-plane change. Management interface: a site address, or console only. Set NTP and remove LBL DNS and
 servers from its config if they are there.
+
+**Checklist for the first boot on a network that is not lbl.gov** (TO CHECK; none of it has been tried off the LBL network):
+
+- Console access works (serial) and the `enable` / admin credentials are known, in case the management network is unreachable.
+- The running config was saved (`write memory`), so the startup config holds everything below. Compare `show running-config`
+  with `show startup-config`.
+- Management interface: DHCP or a static site address; default route and gateway for the new network; no dependency on an
+  LBL address. Hostname and domain name.
+- Remove or replace LBL services: NTP, DNS/name servers and search domain, syslog, SNMP, AAA (TACACS/RADIUS), eAPI/CloudVision.
+  A switch whose NTP/DNS/AAA servers do not answer can boot slowly or lock out remote logins.
+- Data plane must come up by itself with no management network: VLAN 300; FPGA ports Et11/13/15/17 (MTU 9000, speed forced
+  100gfull, Reed-Solomon FEC); IGX ports Et53/51/49/47 with their static MAC entries (igx-daq .3 Et53/1, .4 Et51/1;
+  igx-daq2 .5 Et49/1, .6 Et47/1). After the reboot: `show mac address-table static`, `show interfaces status`,
+  `show interfaces <port> | include FEC`.
+- Deep buffer / drops: after bring-up, check the VoQ drop counters on the IGX ports for one run.
+- Licence / feature keys, if any, are valid without reaching an LBL licence server.
+
+**Findings from `show running-config sanitized` of 2026-11-02** (switch-daq, DCS-7280QR-C72-F, EOS 4.31.7.1M, up 2 weeks 6 days):
+
+- `show running-config diffs` is empty: the running config equals the startup config, static MAC entries included.
+- The data plane lives entirely in the switch config and needs no management network: VLAN 300, `Vlan300` SVI 192.168.3.254/24
+  (MTU 9000, `ip routing`), FPGA ports Et11/13/15/17/19/21/23/25 (MTU 9000, `speed forced 100gfull`, Reed-Solomon FEC), IGX ports
+  Et47/49/51/53 (MTU 9000, forced 100G, no FEC) and the four static MACs (3c6d.6611.8e19 Et53/1, ...8e1a Et51/1, 3c6d.6635.1138
+  Et49/1, ...1139 Et47/1).
+- Management1 is `ip address dhcp`. No static LBL address, no `ip name-server`, no NTP, syslog, SNMP, TACACS/RADIUS or eAPI entries;
+  AAA is local (`admin`, `daquser`).
+- The only LBL-specific line: `dns domain dhcp.lbl.gov` (replace or remove: `no dns domain`).
+- No NTP: clock source is local, timezone UTC, and the clock runs about 1 hour slow (02:13 UTC shown when it was about 03:1x). Add
+  `ntp server <igx-daq2 or site NTP>` (chrony `allow` on igx-daq2) and optionally `clock timezone`.
+- Ports Et55/57/59/61 are also in VLAN 300 (descriptions SERVER_TO_ARISTA3, ARISTA_TO_IGX, SERVER_TO_ARISTA2) and VLAN 200
+  (SERVER_TO_IGX) is defined: at a new site make sure nothing unknown is cabled to them, or shut them down.
+- Spanning tree is MSTP (default). The DAQ ports are edge ports; `spanning-tree portfast` on them would avoid STP delays after link flaps.
+- `system l1 unsupported speed/error-correction action error`: a port with an unsupported speed or FEC setting goes to an error state
+  instead of silently falling back.
 
 ## Not covered
 
