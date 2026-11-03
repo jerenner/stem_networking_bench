@@ -15,6 +15,10 @@ Deltas against the previous sample (state file) give per-second rates; verdict:
   STALL      frame counters advance but no data at the IGX (the 2026-10-29 symptom)
   NOREADOUT  a frame counter did not advance
   NOREPLY    a board did not answer slow control
+  IMBALANCE  (only if otherwise OK) the slowest IGX port carries < 60 % of the fastest: e.g. ARP flux, all traffic on one port (2026-11-02)
+  DROPS      (only if otherwise OK) a port discards > 0.5 % of its packets: a receiver that cannot keep up, or none running (x8 slot, 2026-11-02)
+  PARTIAL    (only if otherwise OK) the mean port rate is < 70 % of what the enabled tiles should give (~1.227 Gb/s per enabled tile and port,
+             measured with 48 live tiles = 58.9 Gb/s per port): the 35 Gb/s-per-port state after a link drop looks like this
 ARP broadcasts/s per port is logged too: ~35-50/s = boards pushing UDP (lookups for the nonexistent .7-.10), ~0.5/s = none.
 """
 import argparse
@@ -25,12 +29,31 @@ import time
 import site_ops
 
 NIC_KEYS = ["rx_packets_phy", "rx_bytes_phy", "rx_discards_phy", "rx_vport_broadcast_packets"]
-REGS = [0x042C, 0x0424, 0x0421, 0x0426, 0x042A, 0x042D, 0x042E, 0x0120, 0x0130, 0x0140, 0x0150]
+REGS = [0x042C, 0x0424, 0x0421, 0x0426, 0x042A, 0x042D, 0x042E, 0x0120, 0x0130, 0x0140, 0x0150, 0x0420]
 
 NIC_SH = r"""
 for i in %s; do ethtool -S $i | awk -v i=$i '/^ +(%s):/{sub(":","",$1); print i, $1, $2}'; done
 for ip in %s; do (ping -c2 -i0.2 -W1 -I %s -q $ip >/dev/null 2>&1 && echo ping ${ip##*.} 1 || echo ping ${ip##*.} 0) & done; wait
 """
+
+
+GBPS_PER_TILE_PORT = 58.9 / 48  # measured 2026-11-02 (build10d, 48 live tiles): 58.9 Gb/s on each of the 4 IGX 100G ports
+IMBALANCE_RATIO, DROP_FRACTION, PARTIAL_RATIO = 0.6, 0.005, 0.7
+ALL_TILES = 0x3FFFFFFF
+
+
+def classify_rates(rates: dict, enabled_tiles) -> str | None:
+    """rates: {port: (gbps, kpps, disc_kps)} of one sample. Returns IMBALANCE, DROPS, PARTIAL or None (looks fine)."""
+    if not rates:
+        return None
+    gbps = [v[0] for v in rates.values()]
+    if max(gbps) > 5 and min(gbps) < IMBALANCE_RATIO * max(gbps):
+        return "IMBALANCE"
+    if any(kpps > 100 and disc > max(1.0, DROP_FRACTION * kpps) for _g, kpps, disc in rates.values()):
+        return "DROPS"
+    if enabled_tiles and sum(gbps) / len(gbps) < PARTIAL_RATIO * enabled_tiles * GBPS_PER_TILE_PORT:
+        return "PARTIAL"
+    return None
 
 
 def run(site, key, cmd, timeout=40):
@@ -77,6 +100,7 @@ def main():
 
     fields = [time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))]
     verdict = "OK"
+    rates, tile_masks = {}, {}
     dt = now - prev["t"] if prev else 0
     for b, label in (("m", "master"), ("s", "slave")):
         v = cur["boards"].get(b)
@@ -85,6 +109,7 @@ def main():
             verdict = "NOREPLY"
             continue
         r = dict(zip(REGS, v))
+        tile_masks[b] = r.get(0x0420)
         pv = (prev or {}).get("boards", {}).get(b) if prev else None
         fps = (r[0x042C] - dict(zip(REGS, pv))[0x042C]) % 2**32 / dt if pv and dt > 0 else -1
         if pv is not None and fps < 100 and verdict == "OK":
@@ -109,11 +134,19 @@ def main():
                 bc = (c["rx_vport_broadcast_packets"] - p["rx_vport_broadcast_packets"]) / dt
                 fields.append(f"{short}_gbps={gbps:.1f} {short}_kpps={pps / 1e3:.0f} {short}_disc_kps={disc / 1e3:.0f} "
                               f"{short}_bcast_ps={bc:.1f}")
+                rates[short] = (gbps, pps / 1e3, disc / 1e3)
                 if pps < 1000 and verdict == "OK":
                     verdict = "STALL"
+    enabled = None
+    if len(tile_masks) == 2 and None not in tile_masks.values():
+        enabled = sum(bin(~m & ALL_TILES).count("1") for m in tile_masks.values())
+    if verdict == "OK":
+        verdict = classify_rates(rates, enabled) or "OK"
     fails = [p for p in pings if p.endswith(":0")]
     fields.append("ping=" + ("all_ok" if pings and not fails else ("FAIL:" + ",".join(p[:-2] for p in fails)
                                                                     if pings else "none")))
+    if enabled is not None:
+        fields.append(f"tiles={enabled}")
     if not prev:
         verdict = "FIRST"
     fields.insert(1, verdict)
