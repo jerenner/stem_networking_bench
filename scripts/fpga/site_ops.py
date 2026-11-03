@@ -23,7 +23,9 @@ def run_on(site: doeels_site.Site, host_key: str, command: str, stdin: str | Non
         argv = ["bash", "-c", command]
     else:
         argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", site.ssh(host_key), command]
-    return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+    # Without explicit input the child must NOT inherit our stdin: ssh would read (and swallow) whatever the caller types or pipes in.
+    stdin_args = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **stdin_args)
 
 
 def board_ops(site: doeels_site.Site, board: str, *operations: str, timeout: float = 60) -> list:
