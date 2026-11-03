@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Safe, minimal changes of a running receiver through its supervisor control endpoint (5557). Stdlib only.
+
+Why: the GUI's "Apply on restart" tab used to send EVERY field it shows. On 2026-11-02 a tab that had not been filled from the
+receiver staged a refresh rate of 0.0 Hz, a median window of 1 and a mistyped dataset name, the receiver rejected the restart
+and the supervisor stayed in "restarting". These helpers send only what changed and verify what the receiver actually staged.
+
+control_call(request: dict) -> dict is any function that sends one request to the control endpoint and returns the reply.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+
+def leaf_paths(updates: dict, prefix: tuple = ()) -> dict[tuple, Any]:
+    """{('processor', 'dark_frame_path'): '/x.h5', ...}: every non-dict value (lists are leaves)."""
+    out: dict[tuple, Any] = {}
+    for key, value in updates.items():
+        if isinstance(value, dict):
+            out.update(leaf_paths(value, prefix + (key,)))
+        else:
+            out[prefix + (key,)] = value
+    return out
+
+
+def diff_updates(baseline: dict, current: dict) -> list[tuple[tuple, Any, Any]]:
+    """Leaves of `current` that differ from (or are missing in) `baseline`: [(path, old, new)], sorted by path."""
+    old, new = leaf_paths(baseline), leaf_paths(current)
+    return sorted(((path, old.get(path), value) for path, value in new.items() if path not in old or old[path] != value),
+                  key=lambda item: item[0])
+
+
+def nest_changes(changes) -> dict:
+    """[(path, old, new)] -> nested dict holding only the new values."""
+    out: dict = {}
+    for path, _old, value in changes:
+        node = out
+        for key in path[:-1]:
+            node = node.setdefault(key, {})
+        node[path[-1]] = value
+    return out
+
+
+def describe_changes(changes, limit: int = 15) -> str:
+    lines = [f"{'.'.join(path)}: {old!r} -> {new!r}" for path, old, new in changes[:limit]]
+    if len(changes) > limit:
+        lines.append(f"... and {len(changes) - limit} more")
+    return "\n".join(lines)
+
+
+def config_diff(effective: dict, pending: dict) -> set[str]:
+    """Dotted paths whose value differs between the running (effective) and the staged (pending) configuration."""
+    diffs: set[str] = set()
+    for path in set(leaf_paths(effective)) | set(leaf_paths(pending)):
+        e, p = leaf_paths(effective).get(path), leaf_paths(pending).get(path)
+        if e != p:
+            diffs.add(".".join(path))
+    return diffs
+
+
+def _matches(effective: dict, updates: dict) -> bool:
+    eff = leaf_paths(effective)
+    for path, value in leaf_paths(updates).items():
+        got = eff.get(path)
+        if isinstance(value, float) or isinstance(got, float):
+            try:
+                if abs(float(got) - float(value)) > 1e-9:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif got != value:
+            return False
+    return True
+
+
+def stage_and_restart(
+    control_call: Callable[[dict], dict],
+    updates: dict,
+    log: Callable[[str], None] = print,
+    sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], float] = time.monotonic,
+    timeout: float = 150.0,
+) -> dict:
+    """stage_restart(updates), check that ONLY those settings differ from the running config, restart, wait until the receiver
+    is back with the new values. On any problem the staged changes are discarded and RuntimeError is raised, so a rejected
+    restart can never leave the receiver half-staged. Returns the final get_state reply."""
+    state = control_call({"command": "get_state"})
+    if not state.get("ok"):
+        raise RuntimeError(f"receiver control: {state.get('error', 'no state')}")
+    if not state.get("acquisition", {}).get("running"):
+        raise RuntimeError("acquisition is not running: start it first (a restart is staged inside the running receiver)")
+    allowed = {".".join(path) for path in leaf_paths(updates)}
+    staged = control_call({"command": "stage_restart", "updates": updates})
+    if not staged.get("ok"):
+        raise RuntimeError(f"receiver rejected the staged settings: {staged.get('error')}")
+    try:
+        state = control_call({"command": "get_state"})
+        diffs = config_diff(state.get("effective_config", {}), state.get("pending_config", {}))
+        unexpected = diffs - allowed
+        if unexpected:
+            raise RuntimeError("the receiver has other staged changes than the ones requested "
+                               f"({', '.join(sorted(unexpected))}); discarded, nothing restarted")
+        if not diffs:
+            log("nothing differs from the running configuration: no restart needed")
+            control_call({"command": "discard_restart"})
+            return state
+        log("staged: " + ", ".join(sorted(diffs)))
+        restarted = control_call({"command": "restart"})
+        if not restarted.get("ok"):
+            raise RuntimeError(f"receiver rejected the restart: {restarted.get('error')}")
+        sleep(8.0)
+        deadline = now() + timeout
+        while True:
+            try:
+                state = control_call({"command": "get_state"})
+            except Exception:  # the control endpoint is down while the supervisor relaunches the receiver
+                state = {}
+            acquisition = state.get("acquisition", {})
+            if (state.get("ok") and acquisition.get("running") and not acquisition.get("restart_requested")
+                    and state.get("supervisor", {}).get("state", "running") == "running"
+                    and _matches(state.get("effective_config", {}), updates)):
+                break
+            if now() > deadline:
+                raise RuntimeError(f"receiver did not come back with the new settings within {timeout:.0f} s")
+            sleep(3.0)
+    except Exception:
+        try:
+            control_call({"command": "discard_restart"})
+        except Exception:
+            pass
+        raise
+    log("receiver restarted with the new settings")
+    return state
+
+
+def apply_dark(
+    control_call: Callable[[dict], dict],
+    dark_container_path: str,
+    expected_tile_ids: list[int] | None = None,
+    stage: str = "dark_subtracted",
+    log: Callable[[str], None] = print,
+    **kwargs,
+) -> dict:
+    """Subtract the dark at `dark_container_path` (path INSIDE the container, e.g. /data/darks/dark_<stamp>.h5) on one receiver:
+    one minimal stage+restart (dark settings, optionally the tile list), then the thinned stream stage (live, no restart)."""
+    updates: dict = {"processor": {"subtract_dark_frame": True, "dark_frame_path": dark_container_path,
+                                   "dark_frame_dataset": "/processed"}}
+    if expected_tile_ids:
+        updates["stem_rx"] = {"expected_tile_ids": list(expected_tile_ids)}
+    state = stage_and_restart(control_call, updates, log=log, **kwargs)
+    reply = control_call({"command": "set_runtime", "thinned_stream": {"processing_stage": stage}})
+    if not reply.get("ok"):
+        raise RuntimeError(f"set_runtime stage {stage} rejected: {reply.get('error')}")
+    log(f"thinned stream stage: {reply.get('thinned_stream', {}).get('processing_stage', stage)}")
+    return state

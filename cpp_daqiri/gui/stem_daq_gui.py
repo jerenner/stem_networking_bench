@@ -38,6 +38,7 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
 import tile_ids  # noqa: E402  (FPGA tile masks <-> receiver expected_tile_ids)
+import receiver_ops  # noqa: E402  (minimal, verified receiver changes; diff of the restart tab)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
 
@@ -451,6 +452,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acquisition_running: bool | None = None
         self.supervised = False
         self.initialized_from_state = False
+        self.restart_baseline: dict | None = None  # restart-tab values as loaded from the receiver
         self.restart_after_stage = False
         self.control_poll_pending = False
         self.next_control_poll_at = 0.0
@@ -2457,15 +2459,47 @@ class MainWindow(QtWidgets.QMainWindow):
         return target
 
     def stage_restart(self, restart: bool) -> None:
+        """Stage only the settings that differ from what the receiver reported when this tab was filled, after showing them."""
+        if self.restart_baseline is None:
+            QtWidgets.QMessageBox.warning(
+                self, "Restart settings not loaded",
+                "This tab has not been filled from the receiver yet (it was probably not running when the GUI connected). "
+                "Wait until the receiver is running and the tab has refreshed, then try again; nothing was sent.",
+            )
+            return
         try:
-            updates = self.restart_updates()
+            current = self.restart_updates()
         except (ValueError, json.JSONDecodeError) as error:
             QtWidgets.QMessageBox.warning(self, "Invalid restart settings", str(error))
+            return
+        changes = receiver_ops.diff_updates(self.restart_baseline, current)
+        pending = bool(((getattr(self, "last_state", None) or {}).get("acquisition") or {}).get("restart_pending"))
+        if not changes:
+            if restart and pending:
+                answer = QtWidgets.QMessageBox.question(
+                    self, "Restart acquisition",
+                    "No setting changed in this tab, but settings are already staged in the receiver. "
+                    "Restart with them (about 1 min without data)?",
+                )
+                if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+                    self.send_control("restart", {"command": "restart"})
+                return
+            QtWidgets.QMessageBox.information(
+                self, "Nothing to stage", "No setting in this tab differs from what the receiver is running."
+            )
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self, "Stage these changes?",
+            f"{len(changes)} setting(s) differ from the running receiver and will be staged"
+            + (" and the receiver restarted" if restart else "")
+            + ":\n\n" + receiver_ops.describe_changes(changes),
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         self.restart_after_stage = restart
         self.send_control(
             "stage_and_restart" if restart else "stage",
-            {"command": "stage_restart", "updates": updates},
+            {"command": "stage_restart", "updates": receiver_ops.nest_changes(changes)},
         )
 
     @QtCore.Slot(str, object)
@@ -2637,9 +2671,23 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         }
         self.status_text.setPlainText(json.dumps(summary, indent=2))
+        if running and not was_running:
+            populate = True  # the settings may have been only partly known while the receiver was stopped: reload at start
         if not populate:
             return
+        try:
+            self._populate_controls(state, burst, thinned)
+        except (KeyError, TypeError, ValueError) as error:
+            # Do NOT mark the tab as loaded: the next poll retries (a half-filled tab once staged refresh 0.0 Hz and friends).
+            self.statusBar().showMessage(f"Receiver settings not loaded yet ({error!r}); retrying", 5000)
+            return
         self.initialized_from_state = True
+        try:
+            self.restart_baseline = self.restart_updates()
+        except (ValueError, json.JSONDecodeError):
+            self.restart_baseline = None
+
+    def _populate_controls(self, state: dict, burst: dict, thinned: dict) -> None:
         self._set_combo(self.thin_stage, thinned["processing_stage"])
         self.thin_publish.setChecked(thinned["publishing"])
         self.thin_rate.setValue(thinned["total_refresh_hz"])
