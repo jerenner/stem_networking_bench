@@ -173,12 +173,14 @@ class SupervisorEmulatorTest(unittest.TestCase):
             cfg = {
                 "control": {"enabled": True, "start_acquisition": False,
                             "endpoint": "ipc://" + str(directory / "public.ipc")},
+                "stem_rx": {"expected_source_mask": 13},
                 "instrument": config(),
             }
             cfg["instrument"].update(launch_service=True,
                                      service_binary=str(here / "stem_instrument_readonly.py"),
                                      endpoint="ipc://" + str(directory / "instrument.ipc"))
             cfg["instrument"]["emulator"]["read_timeout_seconds"] = .15
+            cfg["instrument"]["emulator"]["slow_control"] = {"enabled": True, "sync_active_high": True}
             path = directory / "config.yaml"
             path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
             environment = dict(os.environ)
@@ -199,6 +201,13 @@ class SupervisorEmulatorTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("emulated instrument validation OK", result.stdout)
+                slow = subprocess.run(
+                    [sys.executable, str(here.parent / "scripts/validate_tlbbtc_emulator.py"),
+                     "--endpoint", cfg["control"]["endpoint"], "--exercise-failures"],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(slow.returncode, 0, slow.stdout + slow.stderr)
+                self.assertIn("TLBBTC emulator validation OK", slow.stdout)
                 with context.socket(zmq.REQ) as connection:
                     connection.setsockopt(zmq.LINGER, 0)
                     connection.setsockopt(zmq.RCVTIMEO, 3000)
@@ -206,6 +215,7 @@ class SupervisorEmulatorTest(unittest.TestCase):
                     connection.send_json({"command": "get_state"})
                     state = connection.recv_json()
                     self.assertFalse(state["acquisition"]["running"])
+                    self.assertEqual(state["pending_config"]["stem_rx"]["expected_source_mask"], 13)
                     self.assertEqual(state["instrument"]["mode"], "emulated_readonly")
                     connection.send_json({"command": "shutdown_supervisor"})
                     self.assertTrue(connection.recv_json()["ok"])

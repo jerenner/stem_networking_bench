@@ -28,6 +28,7 @@ READS = {
     "camera.read_biases": "biases",
     "detector.read_link_status": "links",
 }
+SLOW_COMMANDS = ("detector.read_slow_control", "detector.set_input_mask")
 TEMPERATURE = re.compile(r"^\s*(Q\d+|B\d+|HS\d+)\s*:\s*(\S+)", re.M)
 BIAS = re.compile(
     r"^\s*([A-Z0-9][A-Z0-9_]*)\s*:\s*(\S+)\s+(mV|V|uA|mA|A)\s*$", re.M
@@ -267,6 +268,7 @@ class ReadOnlyInstrumentService:
     def __init__(self, config, reader=None, clock=time.time, emulator=None):
         self.config = config
         self.emulator = emulator
+        self.slow_control = emulator.slow_control if emulator is not None else None
         self.mode = config.get("mode", "hardware_readonly")
         if self.mode not in ("hardware_readonly", "emulated_readonly"):
             raise ValueError("unsupported read-only instrument mode")
@@ -282,11 +284,15 @@ class ReadOnlyInstrumentService:
         self.tasks = queue.Queue(maxsize=1)
         self.stopping = threading.Event()
         self.next_id = 1
+        commands = self.reader.supported_commands
+        if self.slow_control is not None:
+            commands += list(SLOW_COMMANDS)
         self.state = {
             "enabled": True, "service_online": True, "mode": self.mode,
             "simulated": emulator is not None,
             "capabilities": {
-                "read_only": True, "commands": self.reader.supported_commands,
+                "read_only": True, "commands": commands,
+                "simulated_mask_write": self.slow_control is not None,
                 "camera_control": False, "detector_control": False, "scan_control": False,
             },
             "camera": {"power_state": "unknown", "insertion_state": "unknown",
@@ -299,6 +305,15 @@ class ReadOnlyInstrumentService:
             "reads": {name: {"status": "not_read", "sampled_at": None, "attempted_at": None,
                              "error": "", "raw": "", "simulated": emulator is not None}
                       for name in READS.values()},
+            "slow_control": {
+                "enabled": self.slow_control is not None, "protocol": "tlbbtc",
+                "boards": [] if self.slow_control is None else [
+                    dict(board, data=None, requested_disable_mask=None, mask_verified=None,
+                         read={"status": "not_read", "sampled_at": None, "attempted_at": None,
+                               "error": "", "simulated": True})
+                    for board in self.slow_control.boards
+                ],
+            },
         }
         self.worker = threading.Thread(target=self._work, name="instrument-reader", daemon=True)
         self.worker.start()
@@ -317,7 +332,10 @@ class ReadOnlyInstrumentService:
     def snapshot(self):
         with self.lock:
             state = copy.deepcopy(self.state)
-        for record in state["reads"].values():
+        records = list(state["reads"].values()) + [
+            board["read"] for board in state["slow_control"]["boards"]
+        ]
+        for record in records:
             timestamp = record["sampled_at"]
             record["age_seconds"] = None if timestamp is None else max(0, self.clock() - timestamp)
             record["stale"] = timestamp is None or record["status"] != "ok" or (
@@ -334,11 +352,15 @@ class ReadOnlyInstrumentService:
         if command == "shutdown":
             self.stopping.set()
             return {"ok": True}
+        if command in SLOW_COMMANDS:
+            return self._handle_slow(request)
         if command.startswith("emulator."):
             if self.emulator is None:
                 return {"ok": False, "error": "emulator commands require emulated_readonly mode"}
             if command == "emulator.get_state":
                 return {"ok": True, "instrument": self.snapshot()}
+            if command == "emulator.set_slow_control_fault":
+                return self._handle_slow_fault(request)
             if command != "emulator.set_scenario" or set(request) - {
                 "command", "request_id", "scenario", "module_id"
             }:
@@ -374,11 +396,99 @@ class ReadOnlyInstrumentService:
         return {"ok": True, "accepted": True, "operation_id": identifier,
                 "message": "instrument read accepted", "instrument": self.snapshot()}
 
+    def _slow_board(self, board_id):
+        if self.slow_control is None:
+            raise ValueError("slow control is available only in the enabled loopback emulator")
+        if type(board_id) is not int or board_id not in (0, 1):
+            raise ValueError("board_id must be 0 (Top) or 1 (Bottom)")
+        return self.state["slow_control"]["boards"][board_id]
+
+    def _handle_slow(self, request):
+        from stem_tlbbtc import disable_mask
+
+        command = request["command"]
+        allowed = {"command", "request_id", "board_id"}
+        if command == "detector.set_input_mask":
+            allowed.add("disable_mask")
+        if set(request) - allowed:
+            return {"ok": False, "error": "slow-control commands accept no target/register parameters"}
+        with self.lock:
+            try:
+                board = self._slow_board(request.get("board_id"))
+                if command == "detector.set_input_mask":
+                    disable_mask(request.get("disable_mask"))
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+            if self.state["operation"]["state"] == "running":
+                return {"ok": False, "error": "an instrument operation is already running"}
+            identifier = "read-{:05d}".format(self.next_id)
+            self.next_id += 1
+            self.state["operation"] = {
+                "id": identifier, "name": command, "state": "running", "step": "loopback UDP",
+                "completed_steps": 0, "total_steps": 1, "error": "",
+            }
+            if command == "detector.set_input_mask":
+                board.update(requested_disable_mask=request["disable_mask"], mask_verified=False)
+            board["read"].update(status="reading", attempted_at=self.clock(), error="")
+            self.tasks.put_nowait(dict(request))
+        return {"ok": True, "accepted": True, "operation_id": identifier,
+                "message": "SIMULATED slow-control operation accepted", "instrument": self.snapshot()}
+
+    def _handle_slow_fault(self, request):
+        if set(request) - {"command", "request_id", "board_id", "scenario", "input_index"}:
+            return {"ok": False, "error": "unsupported slow-control fault parameters"}
+        with self.lock:
+            try:
+                board = self._slow_board(request.get("board_id"))
+                if self.state["operation"]["state"] == "running":
+                    raise ValueError("an instrument operation is already running")
+                self.slow_control.set_fault(request["board_id"], request.get("scenario"),
+                                            request.get("input_index", 6))
+                board["read"].update(status="scenario_changed", error="")
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
+        return {"ok": True, "message": "SIMULATED slow-control condition updated",
+                "instrument": self.snapshot()}
+
+    def _work_slow(self, request):
+        command = request["command"]
+        board_id = request["board_id"]
+        self._audit("slow_control_started", command, json.dumps(request))
+        try:
+            client = self.slow_control.clients[board_id]
+            observed = (client.set_mask(request["disable_mask"]) if command == "detector.set_input_mask"
+                        else client.read_status())
+            with self.lock:
+                board = self._slow_board(board_id)
+                board["data"] = observed
+                requested = board["requested_disable_mask"]
+                board["mask_verified"] = None if requested is None else observed["disable_mask"] == requested
+                board["read"].update(status="ok", sampled_at=self.clock(), error="")
+                self.state["operation"].update(state="completed", step="verified readback",
+                                               completed_steps=1, error="")
+            self._audit("slow_control_completed", command, json.dumps(observed))
+        except Exception as error:
+            with self.lock:
+                board = self._slow_board(board_id)
+                if hasattr(error, "observed"):
+                    board["data"] = error.observed
+                    board["read"]["sampled_at"] = self.clock()
+                board["read"].update(status="error", error=str(error))
+                board["mask_verified"] = False if board["requested_disable_mask"] is not None else None
+                self.state["operation"].update(state="failed", step="readback not verified", error=str(error))
+            self._audit("slow_control_failed", command, str(error))
+
     def _work(self):
         while not self.stopping.is_set():
             try:
                 command = self.tasks.get(timeout=0.1)
             except queue.Empty:
+                continue
+            if isinstance(command, dict):
+                try:
+                    self._work_slow(command)
+                finally:
+                    self.tasks.task_done()
                 continue
             name = READS[command]
             self._audit("read_started", command)

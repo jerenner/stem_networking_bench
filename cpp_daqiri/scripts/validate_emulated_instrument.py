@@ -30,8 +30,8 @@ def request(endpoint, command, **fields):
     return response
 
 
-def read(endpoint, command, timeout):
-    accepted = request(endpoint, command)
+def read(endpoint, command, timeout, **fields):
+    accepted = request(endpoint, command, **fields)
     if not accepted.get("accepted"):
         raise RuntimeError("read was not accepted asynchronously")
     deadline = time.monotonic() + timeout

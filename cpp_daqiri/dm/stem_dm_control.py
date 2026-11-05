@@ -12,6 +12,7 @@ import time
 
 from stem_instrument_protocol import (
     BIAS_CHANNELS, TEMPERATURE_CHANNELS, instrument_view, link_text, measurement_text,
+    read_status, slow_board_summary, slow_input_text,
 )
 
 
@@ -30,6 +31,7 @@ VISUALIZATION_ROOT = TAG_ROOT + ":Control:Visualization"
 BURST_ROOT = TAG_ROOT + ":Control:Burst"
 CAMERA_ROOT = TAG_ROOT + ":Control:Camera"
 SCAN_ROOT = TAG_ROOT + ":Control:Scan"
+SLOW_ROOT = TAG_ROOT + ":Control:SlowControl"
 
 STAGES = (
     "raw",
@@ -95,6 +97,35 @@ def build_request(command, tags):
 
     if command in ("start_acquisition", "stop_acquisition", "get_state"):
         return {"command": command}
+
+    if command in ("slow_read", "slow_apply", "slow_fault"):
+        if not tags.get_bool(_field(SLOW_ROOT, "Available"), False):
+            raise ValueError("TLBBTC slow-control emulator is not available")
+        board_id = tags.get_long(_field(SLOW_ROOT, "BoardId"), 0)
+        if board_id not in (0, 1):
+            raise ValueError("select board 0 (Top) or 1 (Bottom)")
+        if command == "slow_read":
+            return {"command": "detector.read_slow_control", "board_id": board_id}
+        if not tags.get_bool(_field(SLOW_ROOT, "CanWriteSimulatedMask"), False):
+            raise ValueError("mask/fault changes are permitted only in the loopback emulator")
+        if command == "slow_apply":
+            board_root = _field(SLOW_ROOT, "Board" + str(board_id))
+            if tags.get_bool(_field(board_root, "Stale"), True):
+                raise ValueError("read the selected board status before applying its mask")
+            if tags.get_long(_field(SLOW_ROOT, "DraftBoardId"), -1) != board_id:
+                raise ValueError("load the actual mask for the selected board before editing")
+            mask = sum(1 << index for index in range(8)
+                       if not tags.get_bool(_field(SLOW_ROOT, "Enabled" + str(index)), True))
+            return {"command": "detector.set_input_mask", "board_id": board_id, "disable_mask": mask}
+        scenario = tags.get_string(_field(SLOW_ROOT, "Scenario"), "healthy")
+        if scenario not in ("healthy", "stalled", "unsynchronized", "timeout", "malformed_reply",
+                            "missing_firmware", "readback_mismatch"):
+            raise ValueError("invalid slow-control condition")
+        input_index = tags.get_long(_field(SLOW_ROOT, "FaultInput"), 6)
+        if not 0 <= input_index < 8:
+            raise ValueError("affected input must be in [0,7]")
+        return {"command": "emulator.set_slow_control_fault", "board_id": board_id,
+                "scenario": scenario, "input_index": input_index}
 
     instrument_actions = {
         "refresh_instrument": "instrument.get_state",
@@ -259,7 +290,12 @@ def initialize_defaults(tags):
         ("long", _field(SCAN_ROOT, "Rows"), 1),
         ("long", _field(SCAN_ROOT, "Flyback"), 100),
         ("bool", _field(SCAN_ROOT, "FlushMemory"), True),
+        ("long", _field(SLOW_ROOT, "BoardId"), 0),
+        ("long", _field(SLOW_ROOT, "DraftBoardId"), -1),
+        ("long", _field(SLOW_ROOT, "FaultInput"), 6),
+        ("string", _field(SLOW_ROOT, "Scenario"), "healthy"),
     )
+    defaults += tuple(("bool", _field(SLOW_ROOT, "Enabled" + str(index)), True) for index in range(8))
     getters = {
         "bool": tags.get_bool,
         "string": tags.get_string,
@@ -498,6 +534,35 @@ class PersistentTagMailbox(object):
             module = modules.get(str(module_id))
             self.tags.set_string(_field(CAMERA_ROOT, "Link:" + str(module_id)),
                                  link_text(module) if module else "not read")
+        slow = view["slow_control"]
+        self.tags.set_bool(_field(SLOW_ROOT, "Available"), bool(view["online"] and slow.get("enabled")))
+        self.tags.set_bool(_field(SLOW_ROOT, "CanWriteSimulatedMask"), view["can_write_simulated_mask"])
+        boards = {board["board_id"]: board for board in slow.get("boards", [])}
+        for board_id in (0, 1):
+            board = boards.get(board_id, {})
+            data = board.get("data")
+            record = board.get("read", {})
+            root = _field(SLOW_ROOT, "Board" + str(board_id))
+            self.tags.set_string(_field(root, "Label"), board.get("label", "not configured"))
+            self.tags.set_string(_field(root, "ReadStatus"), read_status(record))
+            self.tags.set_string(_field(root, "Summary"), slow_board_summary(board))
+            self.tags.set_bool(_field(root, "Stale"), record.get("stale", True))
+            self.tags.set_bool(_field(root, "ActualKnown"), data is not None)
+            self.tags.set_string(_field(root, "ActualMask"),
+                                 "not read" if data is None else "0x{:02x}".format(data["disable_mask"]))
+            requested = board.get("requested_disable_mask")
+            self.tags.set_string(_field(root, "RequestedMask"),
+                                 "none" if requested is None else "0x{:02x}".format(requested))
+            verified = board.get("mask_verified")
+            self.tags.set_string(_field(root, "Verified"),
+                                 "no request" if verified is None else ("yes" if verified else "NO"))
+            inputs = {} if data is None else {item["index"]: item for item in data.get("inputs", [])}
+            for index in range(8):
+                item = inputs.get(index)
+                self.tags.set_string(_field(root, "Input" + str(index)),
+                                     "not read" if item is None else slow_input_text(item))
+                self.tags.set_bool(_field(root, "ActualEnabled" + str(index)),
+                                   False if item is None else item["enabled"])
         self.state_sequence += 1
         self.tags.set_string(STATE_JSON, json.dumps(state, sort_keys=True))
         for name, value in status.items():

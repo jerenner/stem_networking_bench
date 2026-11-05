@@ -15,6 +15,20 @@ from mock_stem_daq import handle, initial_state
 from stem_daq_gui import MainWindow, decode_product
 
 
+class InstrumentHost(QtWidgets.QWidget):
+    """Exercise real instrument widgets without DAQ network workers."""
+
+    _slow_control_page = MainWindow._slow_control_page
+    _pending_slow_mask = MainWindow._pending_slow_mask
+    _select_slow_board = MainWindow._select_slow_board
+    _edit_slow_mask = MainWindow._edit_slow_mask
+    _read_slow_control = MainWindow._read_slow_control
+    _apply_slow_mask = MainWindow._apply_slow_mask
+    _apply_slow_fault = MainWindow._apply_slow_fault
+    _update_slow_control = MainWindow._update_slow_control
+    _paint_slow_control = MainWindow._paint_slow_control
+
+
 class ControlProtocolTest(unittest.TestCase):
     def setUp(self) -> None:
         self.state = initial_state("tcp://*:5556", "tcp://*:5557")
@@ -107,8 +121,60 @@ class InstrumentPanelTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
+    def test_slow_masks_preserve_drafts_show_readback_and_never_enable_live_writes(self):
+        host = InstrumentHost()
+        requests = []
+        host.send_control = lambda tag, request: requests.append(request)
+        panel = MainWindow._instrument_tab(host)
+        data = {
+            "disable_mask": 0, "role": "master", "stalled": False, "frame_number": 12,
+            "blocking_mask": 0, "sync_active_high": True,
+            "inputs": [{"index": i, "enabled": True, "rx_valid": True, "fifo_empty": False,
+                        "sync_raw": True, "synchronized": True, "blocking": False} for i in range(8)],
+        }
+        payload = {
+            "enabled": True, "service_online": True, "mode": "emulated_readonly", "simulated": True,
+            "capabilities": {"simulated_mask_write": True, "commands": ["detector.read_slow_control",
+                                                                          "detector.set_input_mask"]},
+            "slow_control": {"enabled": True, "boards": [
+                {"board_id": i, "label": "Top" if i == 0 else "Bottom", "data": data,
+                 "read": {"status": "ok", "stale": False, "simulated": True}, "mask_verified": None}
+                for i in (0, 1)
+            ]},
+        }
+        try:
+            MainWindow._update_instrument(host, payload)
+            self.assertTrue(host.slow_apply.isEnabled())
+            self.assertIn("active-high (assumed)", host.slow_summary.text())
+            host.slow_mask_boxes[6].setChecked(False)
+            host.slow_mask_boxes[7].setChecked(False)
+            MainWindow._update_instrument(host, payload)
+            self.assertEqual(host._pending_slow_mask(), 0xC0)
+            host.slow_apply.click()
+            self.assertEqual(requests[-1], {"command": "detector.set_input_mask", "board_id": 0,
+                                           "disable_mask": 0xC0})
+            host.slow_board.setCurrentIndex(1)
+            self.assertEqual(host._pending_slow_mask(), 0)
+            host.slow_read.click()
+            self.assertEqual(requests[-1], {"command": "detector.read_slow_control", "board_id": 1})
+            host.slow_fault.setCurrentText("stalled")
+            host.slow_fault_apply.click()
+            self.assertEqual(requests[-1]["scenario"], "stalled")
+            self.assertEqual(requests[-1]["board_id"], 1)
+            payload["slow_control"]["boards"][1]["read"]["stale"] = True
+            MainWindow._update_instrument(host, payload)
+            self.assertFalse(host.slow_apply.isEnabled())
+            payload["mode"] = "hardware_readonly"
+            payload["slow_control"]["boards"][1]["read"]["stale"] = False
+            MainWindow._update_instrument(host, payload)
+            self.assertFalse(host.slow_apply.isEnabled())
+            self.assertFalse(host.slow_fault_apply.isEnabled())
+        finally:
+            panel.close()
+            host.close()
+
     def test_small_camera_panel_can_scroll_to_bottom_on_every_page(self):
-        host = QtWidgets.QWidget()
+        host = InstrumentHost()
         host.send_control = lambda *_: None
         panel = MainWindow._instrument_tab(host)
         try:
@@ -138,7 +204,7 @@ class InstrumentPanelTest(unittest.TestCase):
             host.close()
 
     def test_emulated_service_is_explicitly_labeled(self):
-        host = QtWidgets.QWidget()
+        host = InstrumentHost()
         host.send_control = lambda *_: None
         panel = MainWindow._instrument_tab(host)
         try:
@@ -154,7 +220,7 @@ class InstrumentPanelTest(unittest.TestCase):
             host.close()
 
     def test_reads_work_without_acquisition_and_show_units_errors_and_capabilities(self):
-        host = QtWidgets.QWidget()
+        host = InstrumentHost()
         requests = []
         host.send_control = lambda tag, request: requests.append(request)
         panel = MainWindow._instrument_tab(host)

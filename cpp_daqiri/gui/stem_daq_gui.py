@@ -25,7 +25,9 @@ STREAM_PROTOCOL_DIR = os.path.abspath(
 if STREAM_PROTOCOL_DIR not in sys.path:
     sys.path.insert(0, STREAM_PROTOCOL_DIR)
 from stem_stream_protocol import decode_product  # noqa: E402
-from stem_instrument_protocol import instrument_view, measurement_text  # noqa: E402
+from stem_instrument_protocol import (  # noqa: E402
+    instrument_view, measurement_text, read_status, slow_board_summary,
+)
 
 
 STAGES = [
@@ -447,10 +449,11 @@ class MainWindow(QtWidgets.QMainWindow):
             setattr(self, "instrument_" + name + "_table", table)
             page_layout.addWidget(table)
             pages.addTab(page, title)
+        pages.addTab(self._slow_control_page(), "Input masks / JESD")
         layout.addWidget(pages, 1)
         note = QtWidgets.QLabel(
             "Temperatures use the camera's Q/B/HS labels (board/head probes). "
-            "Link flags are latched; reading them does not clear status or reset links. "
+            "Legacy link flags are latched; reading them does not clear status or reset links. "
             "Hardware mode currently supports reads only."
         )
         note.setWordWrap(True)
@@ -505,6 +508,154 @@ class MainWindow(QtWidgets.QMainWindow):
                 item = QtWidgets.QTableWidgetItem(str(value))
                 item.setToolTip(json.dumps(module, indent=2))
                 table.setItem(row, column, item)
+        self._update_slow_control(instrument)
+
+    def _slow_control_page(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        note = QtWidgets.QLabel(
+            "SIMULATED TLBBTC slow controls. Eight input bits per board, not Ethernet ports "
+            "or receiver source IDs. Mask changes do not alter incoming detector data."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.slow_board = QtWidgets.QComboBox()
+        layout.addWidget(self.slow_board)
+        self.slow_read = QtWidgets.QPushButton("Read selected board status")
+        self.slow_read.clicked.connect(self._read_slow_control)
+        layout.addWidget(self.slow_read)
+        self.slow_read_status = QtWidgets.QLabel("Not enabled")
+        self.slow_summary = QtWidgets.QLabel("No board selected")
+        self.slow_actual = QtWidgets.QLabel("Actual disable mask: not read")
+        self.slow_requested = QtWidgets.QLabel("Requested disable mask: read before editing")
+        self.slow_verified = QtWidgets.QLabel("")
+        for label in (self.slow_read_status, self.slow_summary, self.slow_actual,
+                      self.slow_requested, self.slow_verified):
+            label.setWordWrap(True)
+            label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            layout.addWidget(label)
+        mask = QtWidgets.QGroupBox("Requested inputs (checked = enabled, mask bit = 0)")
+        grid = QtWidgets.QGridLayout(mask)
+        self.slow_mask_boxes = []
+        for index in range(8):
+            checkbox = QtWidgets.QCheckBox("Input {} enabled".format(index))
+            checkbox.toggled.connect(self._edit_slow_mask)
+            self.slow_mask_boxes.append(checkbox)
+            grid.addWidget(checkbox, index // 2, index % 2)
+        layout.addWidget(mask)
+        self.slow_apply = QtWidgets.QPushButton("Apply simulated mask and verify")
+        self.slow_apply.clicked.connect(self._apply_slow_mask)
+        layout.addWidget(self.slow_apply)
+        self.slow_table = QtWidgets.QTableWidget(0, 7)
+        self.slow_table.setHorizontalHeaderLabels(["Input", "Enabled", "RX valid", "FIFO empty",
+                                                   "JESD raw", "Synced", "Blocking"])
+        self.slow_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.slow_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.slow_table.setMinimumHeight(230)
+        layout.addWidget(self.slow_table)
+        faults = QtWidgets.QGroupBox("Emulator condition (JESD polarity is assumed)")
+        form = QtWidgets.QFormLayout(faults)
+        self.slow_fault = combo(["healthy", "stalled", "unsynchronized", "timeout",
+                                 "malformed_reply", "missing_firmware", "readback_mismatch"])
+        self.slow_fault_input = spin(0, 7, 6)
+        form.addRow("Condition", self.slow_fault)
+        form.addRow("Affected input", self.slow_fault_input)
+        self.slow_fault_apply = QtWidgets.QPushButton("Set simulated condition")
+        self.slow_fault_apply.clicked.connect(self._apply_slow_fault)
+        form.addRow(self.slow_fault_apply)
+        layout.addWidget(faults)
+        self._slow_view = instrument_view({})
+        self._slow_mask_dirty = False
+        self._slow_edit_board = None
+        self.slow_board.currentIndexChanged.connect(self._select_slow_board)
+        self._paint_slow_control()
+        return page
+
+    def _pending_slow_mask(self) -> int:
+        return sum(1 << index for index, box in enumerate(self.slow_mask_boxes) if not box.isChecked())
+
+    def _select_slow_board(self, *_args) -> None:
+        self._slow_mask_dirty = False
+        self._paint_slow_control()
+
+    def _edit_slow_mask(self, *_args) -> None:
+        self._slow_mask_dirty = True
+        self.slow_requested.setText("Requested disable mask: 0x{:02x}".format(self._pending_slow_mask()))
+
+    def _read_slow_control(self) -> None:
+        if self.slow_board.currentData() is not None:
+            self.send_control("slow_read", {"command": "detector.read_slow_control",
+                                             "board_id": self.slow_board.currentData()})
+
+    def _apply_slow_mask(self) -> None:
+        if self.slow_apply.isEnabled():
+            self.send_control("slow_mask", {"command": "detector.set_input_mask",
+                                             "board_id": self.slow_board.currentData(),
+                                             "disable_mask": self._pending_slow_mask()})
+
+    def _apply_slow_fault(self) -> None:
+        if self.slow_fault_apply.isEnabled():
+            self.send_control("slow_fault", {"command": "emulator.set_slow_control_fault",
+                                              "board_id": self.slow_board.currentData(),
+                                              "scenario": self.slow_fault.currentText(),
+                                              "input_index": self.slow_fault_input.value()})
+
+    def _update_slow_control(self, instrument: dict) -> None:
+        self._slow_view = instrument_view(instrument)
+        boards = self._slow_view["slow_control"].get("boards", [])
+        ids = [self.slow_board.itemData(index) for index in range(self.slow_board.count())]
+        if ids != [board["board_id"] for board in boards]:
+            previous = self.slow_board.currentData()
+            with QtCore.QSignalBlocker(self.slow_board):
+                self.slow_board.clear()
+                for board in boards:
+                    self.slow_board.addItem("{} / board {} (configured position)".format(
+                        board["label"], board["board_id"]), board["board_id"])
+                index = self.slow_board.findData(previous)
+                self.slow_board.setCurrentIndex(index if index >= 0 else 0)
+            self._slow_mask_dirty = False
+        self._paint_slow_control()
+
+    def _paint_slow_control(self) -> None:
+        view = self._slow_view
+        board_id = self.slow_board.currentData()
+        board = next((item for item in view["slow_control"].get("boards", [])
+                      if item["board_id"] == board_id), {})
+        data = board.get("data")
+        record = board.get("read", {})
+        busy = view["operation"].get("state") == "running"
+        enabled = bool(view["online"] and view["slow_control"].get("enabled") and board and not busy)
+        can_write = bool(enabled and view["can_write_simulated_mask"])
+        fresh = bool(data is not None and not record.get("stale", True))
+        self.slow_read.setEnabled(enabled and "detector.read_slow_control" in view["commands"])
+        self.slow_apply.setEnabled(can_write and fresh)
+        self.slow_fault_apply.setEnabled(can_write)
+        self.slow_read_status.setText(read_status(record) if board else "TLBBTC emulator is not enabled")
+        self.slow_summary.setText(slow_board_summary(board))
+        self.slow_actual.setText("Actual disable mask: " + (
+            "not read" if data is None else "0x{:02x}".format(data["disable_mask"])))
+        verified = board.get("mask_verified")
+        self.slow_verified.setText("No mask request yet" if verified is None else (
+            "Requested mask readback verified" if verified else "Requested mask NOT verified; inspect read status"))
+        for box in self.slow_mask_boxes:
+            box.setEnabled(can_write and fresh)
+        if data is not None and (not self._slow_mask_dirty or self._slow_edit_board != board_id):
+            for index, box in enumerate(self.slow_mask_boxes):
+                with QtCore.QSignalBlocker(box):
+                    box.setChecked(not bool(data["disable_mask"] & (1 << index)))
+            self._slow_edit_board = board_id
+            self._slow_mask_dirty = False
+        self.slow_requested.setText("Requested disable mask: " + (
+            "read before editing" if data is None else "0x{:02x}".format(self._pending_slow_mask())))
+        rows = [] if data is None else data.get("inputs", [])
+        self.slow_table.setRowCount(len(rows))
+        for row, item in enumerate(rows):
+            values = (item["index"], item["enabled"], item["rx_valid"], item["fifo_empty"],
+                      item["sync_raw"], item["synchronized"], item["blocking"])
+            for column, value in enumerate(values):
+                self.slow_table.setItem(row, column, QtWidgets.QTableWidgetItem(
+                    str(value) if column == 0 else ("yes" if value else "no")))
+        self.slow_table.setToolTip(json.dumps(data, indent=2))
 
     def _runtime_tab(self) -> QtWidgets.QWidget:
         content = QtWidgets.QWidget()

@@ -67,6 +67,17 @@ taggroup STEMLabeledField(string label, taggroup field)
     return DLGGroupItems(DLGCreateLabel(label, 24), field);
 }
 
+string STEMSlowFaultName(number index)
+{
+    if (index == 1) return "stalled";
+    if (index == 2) return "unsynchronized";
+    if (index == 3) return "timeout";
+    if (index == 4) return "malformed_reply";
+    if (index == 5) return "missing_firmware";
+    if (index == 6) return "readback_mismatch";
+    return "healthy";
+}
+
 class STEMDAQControlPalette : UIFrame
 {
     void RequestViewerStop(object self)
@@ -202,6 +213,7 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("scan-rows", STEMReadNumber(scan + "Rows", 1));
         self.DLGValue("scan-flyback", STEMReadNumber(scan + "Flyback", 100));
         self.DLGValue("scan-flush", STEMReadBoolean(scan + "FlushMemory", 1));
+        self.RefreshSlowFields();
         self.RefreshStatus();
     }
 
@@ -269,6 +281,85 @@ class STEMDAQControlPalette : UIFrame
     void OnDetectorLinks(object self) { self.QueueCommand("detector_read_links"); }
     void OnDetectorResync(object self) { self.QueueCommand("detector_resync"); }
     void OnDetectorAutoAlign(object self) { self.QueueCommand("detector_auto_align"); }
+
+    string SlowBoardRoot(object self)
+    {
+        if (self.LookupElement("slow-board").DLGGetValue() == 1) return STEMRoot() + ":Control:SlowControl:Board1:";
+        return STEMRoot() + ":Control:SlowControl:Board0:";
+    }
+
+    void StoreSlowBoard(object self)
+    {
+        GetPersistentTagGroup().TagGroupSetTagAsLong(STEMRoot() + ":Control:SlowControl:BoardId", self.LookupElement("slow-board").DLGGetValue());
+    }
+
+    void RefreshSlowFields(object self)
+    {
+        string root = self.SlowBoardRoot();
+        self.DLGValue("slow-label", STEMReadString(root + "Label", "not configured"));
+        self.DLGValue("slow-read-status", STEMReadString(root + "ReadStatus", "not read"));
+        self.DLGValue("slow-actual", STEMReadString(root + "ActualMask", "not read"));
+        self.DLGValue("slow-last-request", STEMReadString(root + "RequestedMask", "none"));
+        self.DLGValue("slow-verified", STEMReadString(root + "Verified", "no request"));
+        self.DLGValue("slow-summary", STEMReadString(root + "Summary", "not read"));
+        self.DLGValue("slow-input0", STEMReadString(root + "Input0", "not read"));
+        self.DLGValue("slow-input1", STEMReadString(root + "Input1", "not read"));
+        self.DLGValue("slow-input2", STEMReadString(root + "Input2", "not read"));
+        self.DLGValue("slow-input3", STEMReadString(root + "Input3", "not read"));
+        self.DLGValue("slow-input4", STEMReadString(root + "Input4", "not read"));
+        self.DLGValue("slow-input5", STEMReadString(root + "Input5", "not read"));
+        self.DLGValue("slow-input6", STEMReadString(root + "Input6", "not read"));
+        self.DLGValue("slow-input7", STEMReadString(root + "Input7", "not read"));
+    }
+
+    void OnSlowRead(object self) { self.StoreSlowBoard(); self.QueueCommand("slow_read"); }
+
+    void OnSlowLoad(object self)
+    {
+        string actual = self.SlowBoardRoot();
+        if (!STEMReadBoolean(actual + "ActualKnown", 0))
+        {
+            self.DLGValue("status-message", "Read the selected board before loading its mask");
+            return;
+        }
+        self.StoreSlowBoard();
+        GetPersistentTagGroup().TagGroupSetTagAsLong(STEMRoot() + ":Control:SlowControl:DraftBoardId", self.LookupElement("slow-board").DLGGetValue());
+        self.DLGValue("slow-enable0", STEMReadBoolean(actual + "ActualEnabled0", 1));
+        self.DLGValue("slow-enable1", STEMReadBoolean(actual + "ActualEnabled1", 1));
+        self.DLGValue("slow-enable2", STEMReadBoolean(actual + "ActualEnabled2", 1));
+        self.DLGValue("slow-enable3", STEMReadBoolean(actual + "ActualEnabled3", 1));
+        self.DLGValue("slow-enable4", STEMReadBoolean(actual + "ActualEnabled4", 1));
+        self.DLGValue("slow-enable5", STEMReadBoolean(actual + "ActualEnabled5", 1));
+        self.DLGValue("slow-enable6", STEMReadBoolean(actual + "ActualEnabled6", 1));
+        self.DLGValue("slow-enable7", STEMReadBoolean(actual + "ActualEnabled7", 1));
+        self.RefreshSlowFields();
+    }
+
+    void OnSlowApply(object self)
+    {
+        self.StoreSlowBoard();
+        taggroup tags = GetPersistentTagGroup();
+        string root = STEMRoot() + ":Control:SlowControl:";
+        tags.TagGroupSetTagAsBoolean(root + "Enabled0", self.LookupElement("slow-enable0").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled1", self.LookupElement("slow-enable1").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled2", self.LookupElement("slow-enable2").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled3", self.LookupElement("slow-enable3").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled4", self.LookupElement("slow-enable4").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled5", self.LookupElement("slow-enable5").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled6", self.LookupElement("slow-enable6").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "Enabled7", self.LookupElement("slow-enable7").DLGGetValue());
+        self.QueueCommand("slow_apply");
+    }
+
+    void OnSlowFault(object self)
+    {
+        self.StoreSlowBoard();
+        taggroup tags = GetPersistentTagGroup();
+        string root = STEMRoot() + ":Control:SlowControl:";
+        tags.TagGroupSetTagAsString(root + "Scenario", STEMSlowFaultName(self.LookupElement("slow-fault").DLGGetValue()));
+        tags.TagGroupSetTagAsLong(root + "FaultInput", self.LookupElement("slow-fault-input").DLGGetValue());
+        self.QueueCommand("slow_fault");
+    }
 
     void StoreScan(object self)
     {
@@ -467,6 +558,63 @@ class STEMDAQControlPalette : UIFrame
         return box;
     }
 
+    taggroup CreateSlowMaskBox(object self)
+    {
+        string root = STEMRoot() + ":Control:SlowControl:";
+        taggroup items;
+        taggroup box = DLGCreateBox("SIMULATED input masks - no physical writes", items);
+        taggroup entries;
+        taggroup boards = DLGCreateChoice(entries, STEMReadNumber(root + "BoardId", 0)).DLGIdentifier("slow-board");
+        boards.DLGAddChoiceItemEntry("Board 0 - Top (configured)");
+        boards.DLGAddChoiceItemEntry("Board 1 - Bottom (configured)");
+        items.DLGAddElement(STEMLabeledField("Board", boards));
+        items.DLGAddElement(DLGCreateLabel("Read, Refresh, then Load actual before editing a board."));
+        items.DLGAddElement(STEMLabeledField("Actual disable mask", DLGCreateStringField("not read", 16).DLGIdentifier("slow-actual")));
+        items.DLGAddElement(STEMLabeledField("Last server request", DLGCreateStringField("none", 16).DLGIdentifier("slow-last-request")));
+        items.DLGAddElement(STEMLabeledField("Readback verified", DLGCreateStringField("no request", 16).DLGIdentifier("slow-verified")));
+        items.DLGAddElement(DLGCreateLabel("Checked = input enabled (mask bit 0), not Ethernet ports."));
+        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Input 0 enabled", 1).DLGIdentifier("slow-enable0"), DLGCreateCheckBox("Input 1 enabled", 1).DLGIdentifier("slow-enable1")));
+        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Input 2 enabled", 1).DLGIdentifier("slow-enable2"), DLGCreateCheckBox("Input 3 enabled", 1).DLGIdentifier("slow-enable3")));
+        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Input 4 enabled", 1).DLGIdentifier("slow-enable4"), DLGCreateCheckBox("Input 5 enabled", 1).DLGIdentifier("slow-enable5")));
+        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Input 6 enabled", 1).DLGIdentifier("slow-enable6"), DLGCreateCheckBox("Input 7 enabled", 1).DLGIdentifier("slow-enable7")));
+        items.DLGAddElement(DLGCreatePushButton("Read selected board status", "OnSlowRead"));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Load actual mask", "OnSlowLoad"), DLGCreatePushButton("Apply simulated mask", "OnSlowApply")));
+        items.DLGAddElement(DLGCreatePushButton("Refresh displayed readings", "OnRefresh"));
+        return box;
+    }
+
+    taggroup CreateSlowStatusBox(object self)
+    {
+        taggroup items;
+        taggroup box = DLGCreateBox("SIMULATED JESD / readout status", items);
+        items.DLGAddElement(DLGCreateLabel("Select the board on Input mask. JESD active-high is assumed."));
+        items.DLGAddElement(STEMLabeledField("Selected board", DLGCreateStringField("not configured", 30).DLGIdentifier("slow-label")));
+        items.DLGAddElement(STEMLabeledField("Read status / UTC", DLGCreateStringField("not read", 45).DLGIdentifier("slow-read-status")));
+        items.DLGAddElement(STEMLabeledField("Readout", DLGCreateStringField("not read", 55).DLGIdentifier("slow-summary")));
+        items.DLGAddElement(STEMLabeledField("Input 0", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input0")));
+        items.DLGAddElement(STEMLabeledField("Input 1", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input1")));
+        items.DLGAddElement(STEMLabeledField("Input 2", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input2")));
+        items.DLGAddElement(STEMLabeledField("Input 3", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input3")));
+        items.DLGAddElement(STEMLabeledField("Input 4", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input4")));
+        items.DLGAddElement(STEMLabeledField("Input 5", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input5")));
+        items.DLGAddElement(STEMLabeledField("Input 6", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input6")));
+        items.DLGAddElement(STEMLabeledField("Input 7", DLGCreateStringField("not read", 45).DLGIdentifier("slow-input7")));
+        taggroup entries;
+        taggroup faults = DLGCreateChoice(entries, 0).DLGIdentifier("slow-fault");
+        faults.DLGAddChoiceItemEntry("healthy");
+        faults.DLGAddChoiceItemEntry("stalled");
+        faults.DLGAddChoiceItemEntry("unsynchronized");
+        faults.DLGAddChoiceItemEntry("timeout");
+        faults.DLGAddChoiceItemEntry("malformed_reply");
+        faults.DLGAddChoiceItemEntry("missing_firmware");
+        faults.DLGAddChoiceItemEntry("readback_mismatch");
+        items.DLGAddElement(STEMLabeledField("Emulator condition", faults));
+        items.DLGAddElement(STEMLabeledField("Affected input 0-7", DLGCreateIntegerField(6, 6).DLGIdentifier("slow-fault-input")));
+        items.DLGAddElement(DLGCreatePushButton("Set simulated condition", "OnSlowFault"));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Read board status", "OnSlowRead"), DLGCreatePushButton("Refresh", "OnRefresh")));
+        return box;
+    }
+
     taggroup CreateDialog(object self)
     {
         taggroup items;
@@ -489,7 +637,16 @@ class STEMDAQControlPalette : UIFrame
         temperatureTab.DLGAddElement(self.CreateTemperatureBox());
         biasTab.DLGAddElement(self.CreateBiasBox());
         extraBiasTab.DLGAddElement(self.CreateExtraBiasBox());
-        linkTab.DLGAddElement(self.CreateLinkBox());
+        taggroup linkPages = DLGCreateTabList(0);
+        taggroup legacyLinks = linkPages.DLGAddTab("Legacy links");
+        taggroup inputMasks = linkPages.DLGAddTab("Input mask");
+        taggroup jesdStatus = linkPages.DLGAddTab("JESD status");
+        legacyLinks.DLGAddElement(self.CreateLinkBox());
+        inputMasks.DLGAddElement(self.CreateSlowMaskBox());
+        jesdStatus.DLGAddElement(self.CreateSlowStatusBox());
+        taggroup linkWrapper = DLGCreateGroup();
+        linkWrapper.DLGAddElement(linkPages);
+        linkTab.DLGAddElement(linkWrapper);
         taggroup wrapper = DLGCreateGroup();
         wrapper.DLGAddElement(tabs);
         items.DLGAddElement(wrapper);

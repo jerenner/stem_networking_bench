@@ -727,6 +727,16 @@ for the minimal Docker invocation and validation commands. The original `mock`
 mode remains available for simulated power/scan operations; the new emulator
 is specifically for exercising the read-only hardware-adapter path.
 
+The optional `instrument.emulator.slow_control.enabled: true` extension exercises
+the new big-endian TLBBTC protocol from `slow_control/jesd_regs.py`. Qt adds an
+**Input masks / JESD** page; DM adds **Input mask** and **JESD status** sub-tabs
+under **Links**. Two independent top/bottom demo boards each have eight input
+bits, verified simulated mask writes, status/stall flags, and fault injection.
+Sync polarity is explicitly assumed active-high by default. Receiver source/tile
+expectations and real FPGA data are unchanged. See
+[`instrument/TLBBTC_EMULATOR.md`](instrument/TLBBTC_EMULATOR.md) for setup and
+the installed `validate_tlbbtc_emulator.py` test client.
+
 #### Read-only camera and FPGA telemetry
 
 `instrument.mode: hardware_readonly` selects the new live adapter rather than

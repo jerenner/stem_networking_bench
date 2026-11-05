@@ -25,5 +25,10 @@ instrument:
     fpga_delay_ms: 2
     temperature_drift_c: 0.2
     read_timeout_seconds: 1.0
+    slow_control:
+      enabled: true
+      # Eight JESD input bits per board, separate from Ethernet output ports.
+      # Top/master and bottom/slave are explicit demo labels, not inferred wiring.
+      sync_active_high: true  # Assumed polarity; not yet confirmed on hardware.
     # Listeners bind only 127.0.0.1 with dynamically assigned ports.
     # No camera IP, SSH identity, or physical FPGA address is used.

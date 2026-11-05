@@ -15,6 +15,7 @@ from stem_dm_control import (  # noqa: E402
     RESPONSE_SEQUENCE,
     STATE_SEQUENCE,
     SCAN_ROOT,
+    SLOW_ROOT,
     VISUALIZATION_ROOT,
     DMControlBridge,
     PersistentTagMailbox,
@@ -151,6 +152,30 @@ class RequestBuilderTest(unittest.TestCase):
     def setUp(self):
         self.tags = FakeTags()
         initialize_defaults(self.tags)
+
+    def test_slow_control_masks_faults_and_write_guards(self):
+        self.tags.set_bool(path(SLOW_ROOT, "Available"), True)
+        self.tags.set_bool(path(SLOW_ROOT, "CanWriteSimulatedMask"), True)
+        self.tags.set_long(path(SLOW_ROOT, "BoardId"), 1)
+        self.assertEqual(build_request("slow_read", self.tags),
+                         {"command": "detector.read_slow_control", "board_id": 1})
+        with self.assertRaises(ValueError):
+            build_request("slow_apply", self.tags)
+        self.tags.set_bool(path(SLOW_ROOT, "Board1:Stale"), False)
+        with self.assertRaises(ValueError):
+            build_request("slow_apply", self.tags)
+        self.tags.set_long(path(SLOW_ROOT, "DraftBoardId"), 1)
+        self.tags.set_bool(path(SLOW_ROOT, "Enabled6"), False)
+        self.tags.set_bool(path(SLOW_ROOT, "Enabled7"), False)
+        self.assertEqual(build_request("slow_apply", self.tags),
+                         {"command": "detector.set_input_mask", "board_id": 1, "disable_mask": 0xC0})
+        self.tags.set_string(path(SLOW_ROOT, "Scenario"), "stalled")
+        self.assertEqual(build_request("slow_fault", self.tags),
+                         {"command": "emulator.set_slow_control_fault", "board_id": 1,
+                          "scenario": "stalled", "input_index": 6})
+        self.tags.set_bool(path(SLOW_ROOT, "CanWriteSimulatedMask"), False)
+        with self.assertRaises(ValueError):
+            build_request("slow_apply", self.tags)
 
     def test_visualization_request(self):
         self.tags.set_bool(path(VISUALIZATION_ROOT, "Publishing"), False)
@@ -311,6 +336,36 @@ class MailboxTest(unittest.TestCase):
         self.assertEqual(build_request("camera_read_biases", self.tags), {"command": "camera.read_biases"})
         with self.assertRaises(ValueError):
             build_request("camera_power_up", self.tags)
+
+    def test_slow_control_status_preserves_input_draft_and_clears_missing_board(self):
+        snapshot = state()
+        snapshot["instrument"].update(
+            mode="emulated_readonly", simulated=True,
+            capabilities={"simulated_mask_write": True},
+            slow_control={"enabled": True, "boards": [
+                {"board_id": 0, "label": "Top", "requested_disable_mask": 0xC0,
+                 "mask_verified": True,
+                 "read": {"status": "ok", "simulated": True, "stale": False},
+                 "data": {"disable_mask": 0xC0, "role": "master", "stalled": False,
+                          "frame_number": 123, "blocking_mask": 0, "sync_active_high": True,
+                          "inputs": [{"index": i, "enabled": i < 6, "rx_valid": True,
+                                      "fifo_empty": False, "sync_raw": True,
+                                      "synchronized": True, "blocking": False} for i in range(8)]}}
+            ]},
+        )
+        self.tags.set_bool(path(SLOW_ROOT, "Enabled0"), False)
+        self.mailbox.publish_state(snapshot)
+        self.assertEqual(self.tags.get_string(path(SLOW_ROOT, "Board0:ActualMask")), "0xc0")
+        self.assertIn("SIMULATED", self.tags.get_string(path(SLOW_ROOT, "Board0:ReadStatus")))
+        self.assertIn("active-high (assumed)", self.tags.get_string(path(SLOW_ROOT, "Board0:Summary")))
+        self.assertIn("EN 0", self.tags.get_string(path(SLOW_ROOT, "Board0:Input6")))
+        self.assertFalse(self.tags.get_bool(path(SLOW_ROOT, "Enabled0")))
+        self.assertFalse(self.tags.get_bool(path(SLOW_ROOT, "Board1:ActualKnown")))
+        self.assertTrue(self.tags.get_bool(path(SLOW_ROOT, "CanWriteSimulatedMask")))
+        snapshot["instrument"]["slow_control"]["boards"] = []
+        self.mailbox.publish_state(snapshot)
+        self.assertEqual(self.tags.get_string(path(SLOW_ROOT, "Board0:ActualMask")), "not read")
+        self.assertTrue(self.tags.get_bool(path(SLOW_ROOT, "Board0:Stale")))
 
 
 class BridgeTest(unittest.TestCase):

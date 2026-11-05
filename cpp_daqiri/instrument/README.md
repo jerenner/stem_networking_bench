@@ -17,6 +17,11 @@ There are three explicitly selected backends:
 
 ## Persistent camera/FPGA emulation
 
+For the new TLBBTC eight-input mask/JESD protocol, see
+[`TLBBTC_EMULATOR.md`](TLBBTC_EMULATOR.md). It adds two independent simulated
+top/bottom register banks and verified mask writes, without changing physical
+receiver configuration or enabling real-hardware writes.
+
 Use [`../configs/stem_instrument_emulated.yaml`](../configs/stem_instrument_emulated.yaml)
 to test the newly added readbacks interactively from either Qt or DM. The
 supervisor launches the usual Python read-only service, which owns the emulator
@@ -105,8 +110,10 @@ signals, not measured detector dynamics. `module_count` supports 1-8 modules;
 only the scenario and fault module at runtime; it refuses changes during a read
 and marks old cached samples stale until they are measured again.
 
-This mode remains read-only: power, insert/retract, resync, and scan actions are
-rejected. Use the original `mock` backend to test those simulated control flows.
+This mode remains read-only for physical hardware: power, insert/retract,
+resync, and scan actions are rejected. The optional TLBBTC extension grants a
+separate simulation-only mask-write capability. Use the original `mock` backend
+to test the simulated power/scan control flows.
 The emulator creates **no detector frame packets** and does not replace
 DAQIRI's network, synthetic, or HDF5 sources. To combine image acquisition with
 emulated camera readouts, copy only the `instrument` block into your complete
@@ -287,13 +294,6 @@ explicitly to each hop. The OpenSSH manuals document
 This jump carries **camera SSH only**. FPGA register reads use UDP and do not
 automatically traverse the jump; configure direct routing for those separately.
 
-Connect the existing GUI control SSH forward, then either launch the Qt GUI
-with `--controls-only --control-endpoint tcp://127.0.0.1:15557`, or launch the
-DM viewer as usual. The Qt **Camera / detector** tab has read buttons and full
-measurement tables; hovering over a link row exposes the lane details and raw
-register. In DM use **Temps**, **Biases**, **Rails**, and **Links**, then
-**Refresh displayed readings** after the operation finishes. The DM palette
-has fields for the known eight temperature probes, 24 supply/bias channels,
 ### Legacy camera host keys
 
 If the camera SSH handshake fails with `no matching host key type` and offers
@@ -322,6 +322,13 @@ camera password or your jump-host private key. With camera password auth,
 there is no need to add `PubkeyAcceptedAlgorithms=+ssh-rsa` for this error.
 See [OpenSSH legacy compatibility guidance](https://www.openssh.com/legacy.html).
 
+Connect the existing GUI control SSH forward, then either launch the Qt GUI
+with `--controls-only --control-endpoint tcp://127.0.0.1:15557`, or launch the
+DM viewer as usual. The Qt **Camera / detector** tab has read buttons and full
+measurement tables; hovering over a link row exposes the lane details and raw
+register. In DM use **Temps**, **Biases**, **Rails**, and **Links**, then
+**Refresh displayed readings** after the operation finishes. The DM palette
+has fields for the known eight temperature probes, 24 supply/bias channels,
 and module IDs 0-7. New firmware channel names remain available in full JSON
 state and the Qt table even if not yet added to the fixed DM palette.
 
@@ -339,6 +346,7 @@ From the repository root with the GUI/test Python environment activated:
 ```bash
 python -m unittest discover -s cpp_daqiri/instrument -p 'test_readonly.py' -v
 python -m unittest discover -s cpp_daqiri/instrument -p 'test_emulator.py' -v
+python -m unittest discover -s cpp_daqiri/instrument -p 'test_tlbbtc.py' -v
 python -m unittest discover -s cpp_daqiri/dm -p 'test_*.py' -v
 QT_QPA_PLATFORM=offscreen python -m unittest discover \
   -s cpp_daqiri/gui -p 'test_gui_protocol.py' -v

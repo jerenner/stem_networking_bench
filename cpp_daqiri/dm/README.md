@@ -110,6 +110,16 @@ is needed. It emulates readbacks, not SSH authentication, detector frame data,
 or hardware-changing camera/scan operations; see the
 [`emulator guide`](../instrument/README.md#persistent-camerafpga-emulation).
 
+With `instrument.emulator.slow_control.enabled: true`, **Links** contains nested
+**Legacy links**, **Input mask**, and **JESD status** sub-tabs. Select a board,
+read its status, refresh the displayed fields, and **Load actual mask** before
+editing its eight input-enable checkboxes. Checked means enabled (disable bit
+zero). Apply verifies the simulated readback; it does not change the receiver or
+physical FPGA. JESD polarity is shown as assumed active-high, with raw bits and
+blocking/readout status alongside it. See the
+[`TLBBTC emulator guide`](../instrument/TLBBTC_EMULATOR.md) for the stall/bypass
+test and failure scenarios. New live slow-control writes remain unavailable.
+
 The Python loop polls DAQ state automatically. Press **Refresh** in the palette
 to copy the newest cached state and accepted settings into the displayed
 fields. Control requests temporarily serialize with image receipt; they do not

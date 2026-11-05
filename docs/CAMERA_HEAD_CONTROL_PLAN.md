@@ -320,6 +320,12 @@ references. See [`../cpp_daqiri/instrument/README.md`](../cpp_daqiri/instrument/
   timeout, suspect-probe, and link-error scenarios support interactive testing
   with acquisition stopped. It does not emulate SSH authentication or generate
   detector frames, and cannot fall back to real hardware targets.
+- Optional TLBBTC loopback extension uses the newly supplied big-endian register
+  protocol, two eight-input top/bottom banks, and simulation-only verified mask
+  writes. Qt and DM expose input selection, raw/assumed-active-high JESD status,
+  FIFO/readout stalls, and fault injection. Mask-to-output-interface and packet-ID
+  mapping is not inferred, so acquisition expectations remain unchanged. See
+  [`../cpp_daqiri/instrument/TLBBTC_EMULATOR.md`](../cpp_daqiri/instrument/TLBBTC_EMULATOR.md).
 
 Still required on the actual instrument: verify SSH reachability and host
 identity, confirm board addresses, and compare readbacks with trusted legacy

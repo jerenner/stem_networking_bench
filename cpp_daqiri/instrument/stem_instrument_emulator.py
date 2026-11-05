@@ -91,6 +91,7 @@ class InstrumentEmulator:
         self.started = time.monotonic()
         self.servers = []
         self.threads = []
+        self.slow_control = None
         self.camera_counts = {"requests": 0, "rejected": 0}
         self.fpga_counts = {str(index): {"requests": 0, "replies": 0, "rejected": 0,
                                         "dropped": 0} for index in range(self.module_count)}
@@ -102,6 +103,11 @@ class InstrumentEmulator:
                 server = self._start(socketserver.UDPServer, FpgaHandler, module_id)
                 self.modules.append({"id": module_id, "host": "127.0.0.1",
                                      "port": server.server_address[1]})
+            if config.get("slow_control", {}).get("enabled", False):
+                from stem_tlbbtc_emulator import TlbbtcEmulator
+
+                self.slow_control = TlbbtcEmulator(config["slow_control"],
+                                                   timeout=min(.2, self.read_timeout))
         except BaseException:
             self.close()
             raise
@@ -128,7 +134,7 @@ class InstrumentEmulator:
 
     def snapshot(self):
         with self.lock:
-            return {
+            state = {
                 "simulated": True, "no_hardware_access": True,
                 "camera_transport": "loopback TCP text (SSH authentication not emulated)",
                 "camera_port": self.camera.server_address[1],
@@ -138,6 +144,9 @@ class InstrumentEmulator:
                 "camera_requests": dict(self.camera_counts),
                 "fpga_requests": copy.deepcopy(self.fpga_counts),
             }
+        if self.slow_control is not None:
+            state["slow_control"] = self.slow_control.snapshot()
+        return state
 
     def reader_config(self):
         # Do not merge hardware addresses or helper executables from readonly.
@@ -224,6 +233,8 @@ class InstrumentEmulator:
 
     def close(self):
         self.stopping.set()
+        if self.slow_control is not None:
+            self.slow_control.close()
         for server in self.servers:
             server.shutdown()
             server.server_close()

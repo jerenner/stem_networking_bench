@@ -51,6 +51,24 @@ def link_text(module):
     )
 
 
+def slow_board_summary(board):
+    data = board.get("data")
+    if data is None:
+        return "not read"
+    polarity = "high" if data.get("sync_active_high", True) else "low"
+    return "{}; stalled={}; frame={}; blockers=0x{:02x}; JESD active-{} (assumed)".format(
+        data.get("role", "unknown"), "yes" if data.get("stalled") else "no",
+        data.get("frame_number", "?"), data.get("blocking_mask", 0), polarity,
+    )
+
+
+def slow_input_text(item):
+    return "EN {} RX {} EMPTY {} SYNC {} OK {} BLOCK {}".format(
+        int(item["enabled"]), int(item["rx_valid"]), int(item["fifo_empty"]),
+        int(item["sync_raw"]), int(item["synchronized"]), int(item["blocking"]),
+    )
+
+
 def instrument_view(instrument):
     camera = instrument.get("camera", {})
     detector = instrument.get("detector", {})
@@ -83,4 +101,8 @@ def instrument_view(instrument):
         "links": detector.get("modules", []),
         "link_summary": ", ".join(str(item) for item in detector.get("links", [])) or "not read",
         "operation": instrument.get("operation", {}),
+        "slow_control": instrument.get("slow_control", {"enabled": False, "boards": []}),
+        "can_write_simulated_mask": bool(online and instrument.get("simulated") and
+                                          capabilities.get("simulated_mask_write") and
+                                          instrument.get("mode") == "emulated_readonly"),
     }
