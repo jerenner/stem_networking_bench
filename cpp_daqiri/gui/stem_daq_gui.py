@@ -3058,6 +3058,7 @@ def parse_args() -> argparse.Namespace:
     )
     args = parser.parse_args()
     args.receivers = [site.ssh(key) for key in site.receivers] or [site.ssh(key) for key in site.hosts]
+    args.power = None if args.no_power_cycle else site.power()
     if args.max_render_hz <= 0:
         parser.error("--max-render-hz must be greater than zero")
     return args
@@ -3087,7 +3088,7 @@ def main() -> None:
             "slave": tuple(args.board_slave.split(":", 1)),
             "daq_server": args.daq_server_host,
             "receivers": args.receivers,
-            "power": None if args.no_power_cycle else site.power(),
+            "power": args.power,
         },
     )
     window.show()
