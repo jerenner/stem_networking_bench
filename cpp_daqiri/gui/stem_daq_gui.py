@@ -2215,7 +2215,11 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             lines = run.stdout.split("\n")
             failed += [f"{host} {line}" for line in lines if line.endswith("FAIL")]
-            log(f"{host}: {sum(line.endswith(' ok') for line in lines)}/16 paths answer")
+            answered = sum(line.endswith(" ok") for line in lines)
+            log(f"{host}: {answered}/16 paths answer")
+            if answered < 16 and not any(line.endswith("FAIL") for line in lines):
+                # no FAIL line but not all ok = the ssh/ping call itself produced nothing: never count that as a pass
+                failed.append(f"{host}: only {answered}/16 reported (ssh: {run.stderr.strip()[-120:] or 'no output'})")
         if failed:
             raise RuntimeError(
                 "paths not answering (boards still booting? retry in a minute): "
@@ -2246,17 +2250,20 @@ class MainWindow(QtWidgets.QMainWindow):
             time.sleep(5.0)
         log(f"both boards answer slow control {time.monotonic() - started:.0f} s after power on (FPGAs loaded from flash)")
         time.sleep(20.0)  # Arista ports come up and relearn the board MACs before the path ping
-        deadline = time.monotonic() + 120
-        while True:
+        # All 32 receiver/board paths must answer on two consecutive checks (progress counts are logged so the timeline is visible).
+        deadline = time.monotonic() + power.get("paths_wait_s", 300.0)
+        consecutive = 0
+        while consecutive < 2:
             try:
-                self._ping_paths(lambda text: None)
-                break
+                self._ping_paths(log)
+                consecutive += 1
             except RuntimeError as error:
+                consecutive = 0
                 if time.monotonic() > deadline:
                     raise
-                last_error = str(error)
-                time.sleep(10.0)
-        log("all board data paths answer after the power cycle")
+                log(f"paths not all up yet ({time.monotonic() - started:.0f} s after power on), retrying")
+            time.sleep(10.0)
+        log(f"all 32 board data paths answer, {time.monotonic() - started:.0f} s after power on")
 
     def board_full_bringup(self) -> None:
         mask = self._require_mask("Full bring-up")

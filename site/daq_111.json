@@ -77,7 +77,8 @@
       "host": "192.168.111.231",
       "outlets": [1, 2],
       "off_seconds": 10,
-      "boot_wait_s": 240
+      "boot_wait_s": 90,
+      "paths_wait_s": 300
     }
   },
   "daq_server": {
