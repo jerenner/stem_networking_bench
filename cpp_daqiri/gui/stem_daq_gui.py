@@ -1090,7 +1090,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"(up to {power['boot_wait_s']:g} s) before the steps below. Interrupts the data stream. Reverts to the flash image "
                 "(JTAG-loaded firmware is lost)."
             )
-            self.board_bringup_power.setChecked(True)
+            self.board_bringup_power.setChecked(bool(power.get("default_on", False)))
             bringup_layout.addWidget(self.board_bringup_power)
         else:
             self.board_bringup_power.setVisible(False)

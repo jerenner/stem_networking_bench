@@ -83,7 +83,8 @@ class Site:
             raise ValueError("power.netbooter.host must be a host name or address")
         outlets = [int(o) for o in nb.get("outlets", [1, 2])]
         return {"host": nb["host"], "outlets": outlets, "off_seconds": float(nb.get("off_seconds", 10)),
-                "boot_wait_s": float(nb.get("boot_wait_s", 90)), "paths_wait_s": float(nb.get("paths_wait_s", 300))}
+                "boot_wait_s": float(nb.get("boot_wait_s", 90)), "paths_wait_s": float(nb.get("paths_wait_s", 300)),
+                "default_on": bool(nb.get("default_on", False))}
 
     def daq_server_host(self) -> str | None:
         return (self.data.get("daq_server") or {}).get("host")
