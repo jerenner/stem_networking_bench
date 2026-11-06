@@ -39,6 +39,7 @@ if SCRIPTS_DIR not in sys.path:
 import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
 import tile_ids  # noqa: E402  (FPGA tile masks <-> receiver expected_tile_ids)
 import receiver_ops  # noqa: E402  (minimal, verified receiver changes; diff of the restart tab)
+import netbooter  # noqa: E402  (AC power switch of the HTG boards: power cycle before bring-up)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
 
@@ -1080,6 +1081,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_bringup_align.setToolTip("Needs a running acquisition (skipped with a log line otherwise).")
         self.board_bringup_align.setChecked(True)
         bringup_layout.addWidget(self.board_bringup_align)
+        self.board_bringup_power = QtWidgets.QCheckBox("Power cycle both boards first (NetBooter)")
+        power = self.board_options.get("power") if self.board_options else None
+        if power:
+            self.board_bringup_power.setToolTip(
+                f"Switches outlets {power['outlets']} of the NetBooter {power['host']} off together, waits "
+                f"{power['off_seconds']:g} s, switches them on and waits for both FPGAs to load from flash "
+                f"(up to {power['boot_wait_s']:g} s) before the steps below. Interrupts the data stream. Reverts to the flash image "
+                "(JTAG-loaded firmware is lost)."
+            )
+            self.board_bringup_power.setChecked(True)
+            bringup_layout.addWidget(self.board_bringup_power)
+        else:
+            self.board_bringup_power.setVisible(False)
         self.board_bringup_auto = QtWidgets.QCheckBox("Auto mask (tiles that do not lock)")
         self.board_bringup_auto.setToolTip(
             "Disable, per board, the tiles that still have no JESD lock after the 3 resyncs (instead of failing). "
@@ -2208,10 +2222,48 @@ class MainWindow(QtWidgets.QMainWindow):
                 + "; ".join(failed)
             )
 
+    def _power_cycle_boards(self, log, power: dict) -> None:
+        """NetBooter off/on of both boards, then wait until both answer slow control (= loaded from flash)."""
+        netbooter.power_cycle(power["host"], power["outlets"], power["off_seconds"], log=log)
+        started = time.monotonic()
+        # The FPGAs need a moment before they can answer at all; then require two consecutive good answers per board.
+        time.sleep(15.0)
+        good = dict.fromkeys(BOARDS, 0)
+        last_error = ""
+        while min(good.values()) < 2:
+            if time.monotonic() - started > power["boot_wait_s"]:
+                raise RuntimeError(
+                    f"boards did not answer slow control {power['boot_wait_s']:g} s after power on "
+                    f"(not answering: {', '.join(b for b in BOARDS if good[b] < 2)}; last error: {last_error[-160:]})"
+                )
+            for board in BOARDS:
+                try:
+                    self._board_ops(board, "status")
+                    good[board] += 1
+                except Exception as error:  # boards are still booting
+                    good[board] = 0
+                    last_error = str(error)
+            time.sleep(5.0)
+        log(f"both boards answer slow control {time.monotonic() - started:.0f} s after power on (FPGAs loaded from flash)")
+        time.sleep(20.0)  # Arista ports come up and relearn the board MACs before the path ping
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                self._ping_paths(lambda text: None)
+                break
+            except RuntimeError as error:
+                if time.monotonic() > deadline:
+                    raise
+                last_error = str(error)
+                time.sleep(10.0)
+        log("all board data paths answer after the power cycle")
+
     def board_full_bringup(self) -> None:
         mask = self._require_mask("Full bring-up")
         if mask is None:
             return
+        power = self.board_options.get("power")
+        power_cycle = bool(power) and self.board_bringup_power.isChecked()
         if not self._board_confirm(
             "Full bring-up",
             "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, ADC resync "
@@ -2219,12 +2271,21 @@ class MainWindow(QtWidgets.QMainWindow):
             f"{mask:#010x}, restart both boards, resync the frame link"
             + (" (auto mask: tiles that do not lock get disabled per board)" if self.board_bringup_auto.isChecked() else "")
             + (", sync the receiver's expected tiles (restarts the receiver)" if self.board_bringup_sync.isChecked() else "")
-            + (", align frames." if self.board_bringup_align.isChecked() else "."),
+            + (", align frames." if self.board_bringup_align.isChecked() else ".")
+            + (
+                f"\n\nFIRST: POWER CYCLE BOTH BOARDS (outlets off {power['off_seconds']:g} s, then wait for the FPGAs to load "
+                "from flash, up to "
+                f"{power['boot_wait_s']:g} s). The data stream stops and JTAG-loaded firmware is lost."
+                if power_cycle
+                else ""
+            ),
         ):
             return
 
         def steps(log) -> None:
             masks = {b: mask for b in BOARDS}
+            if power_cycle:
+                self._power_cycle_boards(log, power)
             self._ping_paths(log)
             for board in BOARDS:
                 self._board_ops(board, f"mask:{ALL_TILES:#x}")
@@ -2989,6 +3050,10 @@ def parse_args() -> argparse.Namespace:
         "over SSH; null in the site file = no legacy server",
     )
     parser.add_argument(
+        "--no-power-cycle", action="store_true",
+        help="hide the NetBooter power-cycle option of Full bring-up even if the site file has power.netbooter",
+    )
+    parser.add_argument(
         "--no-board-control", action="store_true", help="disable the FPGA boards tab"
     )
     args = parser.parse_args()
@@ -3022,6 +3087,7 @@ def main() -> None:
             "slave": tuple(args.board_slave.split(":", 1)),
             "daq_server": args.daq_server_host,
             "receivers": args.receivers,
+            "power": None if args.no_power_cycle else site.power(),
         },
     )
     window.show()

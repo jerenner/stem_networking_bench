@@ -71,6 +71,15 @@
       "port": 22
     }
   },
+  "power": {
+    "_comment": "NetBooter NP-02(B) AC switch (192.168.111.231): both HTG boards, switched together. Login stored encrypted on the GUI PC by netbooter_setup.bat, never in this file.",
+    "netbooter": {
+      "host": "192.168.111.231",
+      "outlets": [1, 2],
+      "off_seconds": 10,
+      "boot_wait_s": 240
+    }
+  },
   "daq_server": {
     "_comment": "legacy stem4d_server (port 42003) for ADC resync when the instrument service lacks it; null = unused",
     "host": null

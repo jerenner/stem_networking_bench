@@ -74,6 +74,17 @@ class Site:
             raise ValueError("camera_head.jump needs host and user (replace the placeholders in the site file)")
         return jump
 
+    def power(self) -> dict | None:
+        """power.netbooter {host, outlets, off_seconds, boot_wait_s}: AC switch for both HTG boards, or None."""
+        nb = (self.data.get("power") or {}).get("netbooter")
+        if not nb:
+            return None
+        if not _SSH.fullmatch(nb.get("host", "")):
+            raise ValueError("power.netbooter.host must be a host name or address")
+        outlets = [int(o) for o in nb.get("outlets", [1, 2])]
+        return {"host": nb["host"], "outlets": outlets, "off_seconds": float(nb.get("off_seconds", 10)),
+                "boot_wait_s": float(nb.get("boot_wait_s", 240))}
+
     def daq_server_host(self) -> str | None:
         return (self.data.get("daq_server") or {}).get("host")
 
