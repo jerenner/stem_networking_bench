@@ -1752,12 +1752,12 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---- FPGA boards: every job runs in a worker thread; results come back via board_result.
 
     def _board_ssh(self, host: str, command: str, stdin: str | None = None, timeout: float = 60):
+        # Windows OpenSSH has no connection multiplexing (ControlMaster): only add those options elsewhere.
+        mux = [] if sys.platform == "win32" else [
+            "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-stemgui-%C", "-o", "ControlPersist=120",
+        ]
         return subprocess.run(
-            [
-                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-stemgui-%C",
-                "-o", "ControlPersist=120", host, command,
-            ],
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *mux, host, command],
             input=stdin,
             capture_output=True,
             text=True,
@@ -1767,7 +1767,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _board_ops(self, board: str, *ops: str) -> list:
         """Run board_ctl.py ops on one board; raises RuntimeError with the board's error."""
         host, ip = self.board_options[board]
-        with open(BOARD_CTL_SCRIPT) as f:
+        with open(BOARD_CTL_SCRIPT, encoding="utf-8") as f:
             script = f.read()
         run = self._board_ssh(host, f"python3 - {ip} " + " ".join(ops), stdin=script)
         lines = run.stdout.strip().splitlines()
