@@ -447,6 +447,10 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.resize(680 if controls_only else 1540, 920 if controls_only else 960)
         self.products: dict[int, Product] = {}
+        # receiver -> (accumulation metadata, float32 cumulative image)
+        self.cumulative: dict[int, tuple[dict, np.ndarray]] = {}
+        self.accumulation_started: float | None = None
+        self.cumulative_levels: dict[int, tuple[float, float]] = {}  # epoch -> locked levels
         self.dirty_receivers: set[int] = set()
         self.rendered_views: set[tuple[int, int]] = set()
         self.acquisition_running: bool | None = None
@@ -583,17 +587,33 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.column_map.currentIndexChanged.connect(self.refresh_view)
         tools.addWidget(self.column_map)
+        self.restart_accum = QtWidgets.QPushButton("Restart accumulation")
+        self.restart_accum.setToolTip(
+            "Start a new cumulative sum in the receiver (no receiver restart). "
+            "The Cumulative tab shows, for the receiver selected at the top left, the sum of all "
+            "128-frame buckets that receiver has seen since."
+        )
+        self.restart_accum.clicked.connect(self.restart_accumulation)
+        tools.addWidget(self.restart_accum)
+        self.lock_cum_levels = QtWidgets.QCheckBox("Lock cumulative levels")
+        self.lock_cum_levels.setToolTip(
+            "Keep the colour scale of the Cumulative tab fixed at the first image after a restart, "
+            "so the growth of the sum is visible as brightening (auto levels hide it)."
+        )
+        tools.addWidget(self.lock_cum_levels)
         layout.addLayout(tools)
 
         self.viewer_tabs = QtWidgets.QTabWidget()
         self.representative_view = DetectorImageView()
         self.sum_view = DetectorImageView()
+        self.cumulative_view = DetectorImageView()
         self.profile_plot = pg.PlotWidget()
         self.profile_plot.setLabel("bottom", "Detector column")
         self.profile_plot.setLabel("left", "Mean signal")
         self.profile_plot.showGrid(x=True, y=True, alpha=0.2)
         self.viewer_tabs.addTab(self.representative_view, "Single frame")
         self.viewer_tabs.addTab(self.sum_view, "128-frame sum")
+        self.viewer_tabs.addTab(self.cumulative_view, "Cumulative")
         self.viewer_tabs.addTab(self.profile_plot, "Column profile")
         self.viewer_tabs.currentChanged.connect(self.refresh_view)
         layout.addWidget(self.viewer_tabs, 1)
@@ -832,6 +852,9 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.thin_include_sum = add_row(
             form, "Send bucket sum", QtWidgets.QCheckBox()
+        )
+        self.thin_include_cum = add_row(
+            form, "Send cumulative sum", QtWidgets.QCheckBox()
         )
         self.thin_topic = add_row(form, "Topic prefix", QtWidgets.QLineEdit("stem"))
         self.thin_zlp_threshold = double_spin(0, 1e9)
@@ -1359,6 +1382,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_product(self, topic: str, metadata: dict, arrays: dict) -> None:
         receiver = int(metadata["receiver_id"])
         self.products[receiver] = Product(topic, metadata, arrays, time.time())
+        if "cumulative" in arrays and isinstance(metadata.get("accumulation"), dict):
+            self.cumulative[receiver] = (metadata["accumulation"], arrays["cumulative"])
         self.dirty_receivers.add(receiver)
         if (
             self.acquisition_running is not False
@@ -1402,7 +1427,11 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         column_map = COLUMN_MAPS.get(self.column_map.currentText())
         if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
-            arrays = {name: apply_column_map(image, column_map) for name, image in arrays.items()}
+            arrays = {
+                name: apply_column_map(image, column_map)
+                for name, image in arrays.items()
+                if name != "cumulative"
+            }
         tab = self.viewer_tabs.currentIndex()
         receiver = int(self.receiver.currentText())
         view_key = (receiver, tab)
@@ -1428,6 +1457,40 @@ class MainWindow(QtWidgets.QMainWindow):
                 arrays["sum"], levels=levels, auto_range=auto_range
             )
         elif tab == 2:
+            combined = self.combined_cumulative()
+            if combined is None:
+                self.product_label.setText(
+                    "Cumulative: no data yet (receiver must send the cumulative part)"
+                )
+                return
+            image = combined["image"]
+            if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
+                image = apply_column_map(image, column_map)
+            since = (
+                time.strftime("%H:%M:%S", time.localtime(self.accumulation_started))
+                if self.accumulation_started
+                else "receiver start/last restart"
+            )
+            sample = image[::8, ::8]
+            finite = sample[np.isfinite(sample)]
+            stats = (
+                f"mean {float(finite.mean()):.4g}  max {float(finite.max()):.4g}"
+                if finite.size
+                else "no finite pixels"
+            )
+            self.product_label.setText(
+                f"cumulative {metadata['processing_stage']}  |  epoch {combined['epoch']}  |  "
+                f"receiver {combined['receivers'][0]}  |  {combined['buckets']} buckets  |  "
+                f"{combined['frames']} frames (effective {combined['effective_frames']:.0f})  |  "
+                f"{stats}  |  since {since}"
+            )
+            levels = self.display_levels(image) if self.auto_levels.isChecked() else None
+            if self.lock_cum_levels.isChecked():
+                if combined["epoch"] not in self.cumulative_levels and levels is not None:
+                    self.cumulative_levels = {combined["epoch"]: levels}
+                levels = self.cumulative_levels.get(combined["epoch"], levels)
+            self.cumulative_view.set_image(image, levels=levels, auto_range=auto_range)
+        elif tab == 3:
             profile_source = arrays.get("sum", arrays.get("representative"))
             if profile_source is None:
                 return
@@ -1450,6 +1513,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "representative_frame_index": self.thin_rep.value(),
                 "include_representative_frame": self.thin_include_rep.isChecked(),
                 "include_bucket_sum": self.thin_include_sum.isChecked(),
+                "include_cumulative": self.thin_include_cum.isChecked(),
                 "threshold": {
                     "zlp": self.thin_zlp_threshold.value(),
                     "core_loss": self.thin_core_threshold.value(),
@@ -1457,6 +1521,38 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         }
         self.send_control("apply_thinned", request)
+
+    def restart_accumulation(self) -> None:
+        """Ask the receiver to start a new cumulative sum (no receiver restart)."""
+        self.cumulative.clear()
+        self.accumulation_started = time.time()
+        self.rendered_views = {key for key in self.rendered_views if key[1] != 2}
+        self.send_control(
+            "restart_accumulation",
+            {
+                "command": "set_runtime",
+                "thinned_stream": {"accumulation": {"action": "restart"}},
+            },
+        )
+        self.refresh_view()
+
+    def combined_cumulative(self):
+        """Cumulative snapshot of the receiver selected at the top left (that receiver only)."""
+        if not self.receiver.currentText():
+            return None
+        receiver = int(self.receiver.currentText())
+        entry = self.cumulative.get(receiver)
+        if entry is None:
+            return None
+        meta, image = entry
+        return {
+            "image": image,
+            "epoch": meta["epoch"],
+            "receivers": [receiver],
+            "buckets": meta["buckets"],
+            "frames": meta["frames"],
+            "effective_frames": meta["effective_frames"],
+        }
 
     def burst_payload(self, action: str) -> dict:
         return {
@@ -2393,6 +2489,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "representative_frame_index": self.thin_rep.value(),
                 "include_representative_frame": self.thin_include_rep.isChecked(),
                 "include_bucket_sum": self.thin_include_sum.isChecked(),
+                "include_cumulative": self.thin_include_cum.isChecked(),
                 "threshold": {
                     "zlp": self.thin_zlp_threshold.value(),
                     "core_loss": self.thin_core_threshold.value(),
@@ -2694,6 +2791,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.thin_rep.setValue(thinned["representative_frame_index"])
         self.thin_include_rep.setChecked(thinned["include_representative_frame"])
         self.thin_include_sum.setChecked(thinned["include_bucket_sum"])
+        self.thin_include_cum.setChecked(thinned.get("include_cumulative", True))
         self.thin_topic.setText(thinned["topic_prefix"])
         self.thin_zlp_threshold.setValue(thinned["threshold"]["zlp"])
         self.thin_core_threshold.setValue(thinned["threshold"]["core_loss"])

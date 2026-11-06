@@ -357,6 +357,8 @@ stem::ThinnedStreamConfig parse_thinned_stream_cfg(const YAML::Node& root) {
           cfg.include_representative_frame);
   cfg.include_bucket_sum = node["include_bucket_sum"].as<bool>(
       cfg.include_bucket_sum);
+  cfg.include_cumulative = node["include_cumulative"].as<bool>(
+      cfg.include_cumulative);
   cfg.queue_depth =
       node["queue_depth"].as<uint32_t>(cfg.queue_depth);
   cfg.threshold = parse_threshold_cfg(node["threshold"]);
@@ -1179,6 +1181,10 @@ class FramePipeline {
 
     auto burst_reservation = burst_writer_.reserve(metadata);
     auto thinned_reservation = thinned_stream_.reserve(metadata);
+    // Cumulative accumulation runs on EVERY bucket at the thinned stage; the
+    // published products only snapshot it.
+    const auto accumulation =
+        thinned_stream_.begin_accumulation(metadata, thinned_reservation, stream);
     const void* original_input =
         raw_input_type_ == stem::SampleType::kFloat32
             ? static_cast<const void*>(slot->gpu_float)
@@ -1188,28 +1194,38 @@ class FramePipeline {
                                   const void* input, stem::SampleType input_type,
                                   bool subtract_dark,
                                   bool apply_threshold) {
-      if (!thinned_reservation || thinned_reservation->stage != stage) {
-        return;
-      }
+      const bool publish_here =
+          thinned_reservation && thinned_reservation->stage == stage;
+      const bool accumulate_here =
+          accumulation.active && accumulation.stage == stage;
+      if (!publish_here && !accumulate_here) { return; }
       const uint32_t representative_index =
-          thinned_reservation->representative_frame_index;
-      const auto& threshold = thinned_reservation->threshold;
+          publish_here ? thinned_reservation->representative_frame_index : 0;
+      const stem::ThresholdConfig threshold =
+          publish_here ? thinned_reservation->threshold : accumulation.threshold;
       stem::visit_samples(input, input_type, [&](const auto* typed_input) {
         stem::stem_extract_representative_and_sum(
             typed_input,
             subtract_dark ? gpu_dark_frame_ : nullptr,
-            thinned_reservation->include_representative_frame
+            publish_here && thinned_reservation->include_representative_frame
                 ? thinned_reservation->representative_device
                 : nullptr,
-            thinned_reservation->include_bucket_sum
+            publish_here && thinned_reservation->include_bucket_sum
                 ? thinned_reservation->sum_device
                 : nullptr,
             frames, height_, width_,
             representative_index, subtract_dark, apply_threshold,
             processor_.blr_zlp_width, threshold.zlp, threshold.core_loss,
-            stream);
+            stream,
+            accumulate_here ? accumulation.accumulator : nullptr,
+            accumulate_here && publish_here &&
+                    thinned_reservation->include_cumulative
+                ? thinned_reservation->cumulative_device
+                : nullptr);
       });
-      thinned_stream_.submit(*thinned_reservation, stream);
+      if (publish_here) {
+        thinned_stream_.submit(*thinned_reservation, stream);
+      }
     };
 
     const auto emit_burst_copy = [&](stem::ProcessingStage stage,
@@ -1365,6 +1381,12 @@ class FramePipeline {
   }
   void configure_thinned(const stem::ThinnedRuntimeConfig& config) {
     thinned_stream_.configure(config);
+  }
+  uint64_t restart_accumulation() {
+    return thinned_stream_.restart_accumulation();
+  }
+  uint64_t accumulation_epoch() const {
+    return thinned_stream_.accumulation_epoch();
   }
 
  private:
@@ -1606,6 +1628,8 @@ class RuntimeController {
               value.include_representative_frame);
       value.include_bucket_sum =
           node["include_bucket_sum"].as<bool>(value.include_bucket_sum);
+      value.include_cumulative =
+          node["include_cumulative"].as<bool>(value.include_cumulative);
       if (node["threshold"]) {
         value.threshold.zlp =
             node["threshold"]["zlp"].as<float>(value.threshold.zlp);
@@ -1619,6 +1643,17 @@ class RuntimeController {
       pipeline_->configure_thinned(value);
       write_thinned_runtime(effective_root_, value);
       write_thinned_runtime(pending_root_, value);
+      // {"thinned_stream": {"accumulation": {"action": "restart"}}} starts a
+      // new cumulative sum on every receiver WITHOUT restarting the process.
+      if (node["accumulation"]) {
+        const std::string action =
+            node["accumulation"]["action"].as<std::string>(std::string());
+        if (action == "restart") {
+          pipeline_->restart_accumulation();
+        } else {
+          throw std::runtime_error("accumulation action must be restart");
+        }
+      }
     }
 
     if (request["burst_writer"]) {
@@ -1697,6 +1732,7 @@ class RuntimeController {
     node["include_representative_frame"] =
         value.include_representative_frame;
     node["include_bucket_sum"] = value.include_bucket_sum;
+    node["include_cumulative"] = value.include_cumulative;
     node["threshold"]["zlp"] = value.threshold.zlp;
     node["threshold"]["core_loss"] = value.threshold.core_loss;
   }
@@ -1833,6 +1869,9 @@ class RuntimeController {
          << (thinned.config.include_representative_frame ? "true" : "false")
          << ",\"include_bucket_sum\":"
          << (thinned.config.include_bucket_sum ? "true" : "false")
+         << ",\"include_cumulative\":"
+         << (thinned.config.include_cumulative ? "true" : "false")
+         << ",\"accumulation_epoch\":" << pipeline_->accumulation_epoch()
          << ",\"threshold\":{\"zlp\":" << thinned.config.threshold.zlp
          << ",\"core_loss\":" << thinned.config.threshold.core_loss << "}"
          << ",\"stats\":{\"products_queued\":"

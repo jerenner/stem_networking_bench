@@ -212,20 +212,23 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 void stem_extract_representative_and_sum(
     const uint16_t* input, const float* dark_frame, float* representative,
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 void stem_extract_representative_and_sum(
     const float* input, const float* dark_frame, float* representative,
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 }  // namespace stem

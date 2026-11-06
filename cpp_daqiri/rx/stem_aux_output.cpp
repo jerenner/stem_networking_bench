@@ -763,15 +763,24 @@ struct ThinnedStreamPublisher::Impl {
     float* sum_device = nullptr;
     float* representative_host = nullptr;
     float* sum_host = nullptr;
+    float* cumulative_device = nullptr;
+    float* cumulative_host = nullptr;
     cudaEvent_t ready = nullptr;
     SlotState state = SlotState::kFree;
     BatchMetadata metadata;
     ThinnedRuntimeConfig runtime;
+    bool accumulation_valid = false;  // product carries a cumulative part
+    uint64_t accumulation_epoch = 0;
+    uint64_t accumulated_buckets = 0;
+    uint64_t accumulated_frames = 0;
+    double accumulated_effective_frames = 0.0;
 
     ~Slot() {
       if (ready) { cudaEventDestroy(ready); }
       if (representative_host) { cudaFreeHost(representative_host); }
       if (sum_host) { cudaFreeHost(sum_host); }
+      if (cumulative_host) { cudaFreeHost(cumulative_host); }
+      if (cumulative_device) { cudaFree(cumulative_device); }
       if (representative_device) { cudaFree(representative_device); }
       if (sum_device) { cudaFree(sum_device); }
     }
@@ -793,6 +802,7 @@ struct ThinnedStreamPublisher::Impl {
     runtime.include_representative_frame =
         config.include_representative_frame;
     runtime.include_bucket_sum = config.include_bucket_sum;
+    runtime.include_cumulative = config.include_cumulative;
     runtime.threshold = config.threshold;
     if (!config.enabled) { return; }
 #ifndef STEM_DAQIRI_HAVE_ZMQ
@@ -805,10 +815,11 @@ struct ThinnedStreamPublisher::Impl {
           "thinned_stream.stage=counted is reserved for the future "
           "STEMPy-style event counter and is not implemented");
     }
-    if (!config.include_representative_frame && !config.include_bucket_sum) {
+    if (!config.include_representative_frame && !config.include_bucket_sum &&
+        !config.include_cumulative) {
       throw std::runtime_error(
           "thinned_stream must include a representative frame, bucket sum, "
-          "or both");
+          "or cumulative frame");
     }
     if (config.queue_depth == 0) {
       throw std::runtime_error("thinned_stream.queue_depth must be > 0");
@@ -819,6 +830,17 @@ struct ThinnedStreamPublisher::Impl {
     }
     const size_t frame_bytes = static_cast<size_t>(height) * width *
                                sizeof(float);
+    // One float64 accumulator per receiver (height*width*8 bytes, ~31 MB).
+    const size_t accumulator_bytes = static_cast<size_t>(height) * width *
+                                     sizeof(double);
+    accumulators.assign(receiver_count, nullptr);
+    accumulator_states.assign(receiver_count, AccumulatorState{});
+    for (uint32_t index = 0; index < receiver_count; ++index) {
+      check_cuda(cudaMalloc(&accumulators[index], accumulator_bytes),
+                 "cudaMalloc thinned float64 accumulator");
+      check_cuda(cudaMemset(accumulators[index], 0, accumulator_bytes),
+                 "cudaMemset thinned float64 accumulator");
+    }
     const uint32_t slot_count = std::max<uint32_t>(2, config.queue_depth + 1);
     slots.reserve(slot_count);
     for (uint32_t index = 0; index < slot_count; ++index) {
@@ -831,6 +853,10 @@ struct ThinnedStreamPublisher::Impl {
                  "cudaMalloc thinned sum device buffer");
       check_cuda(cudaMallocHost(&slot->sum_host, frame_bytes),
                  "cudaMallocHost thinned sum host buffer");
+      check_cuda(cudaMalloc(&slot->cumulative_device, frame_bytes),
+                 "cudaMalloc thinned cumulative device buffer");
+      check_cuda(cudaMallocHost(&slot->cumulative_host, frame_bytes),
+                 "cudaMallocHost thinned cumulative host buffer");
       check_cuda(cudaEventCreateWithFlags(&slot->ready,
                                           cudaEventDisableTiming),
                  "cudaEventCreate thinned slot");
@@ -857,6 +883,9 @@ struct ThinnedStreamPublisher::Impl {
     }
     cv.notify_all();
     if (worker.joinable()) { worker.join(); }
+    for (double* accumulator : accumulators) {
+      if (accumulator) { cudaFree(accumulator); }
+    }
   }
 
   void advance_schedule(std::chrono::steady_clock::time_point now) {
@@ -896,11 +925,74 @@ struct ThinnedStreamPublisher::Impl {
     slot->state = SlotState::kFilling;
     slot->metadata = metadata;
     slot->runtime = runtime;
+    slot->accumulation_valid = false;
     return ThinnedStreamPublisher::Reservation{
         slot, slot->representative_device, slot->sum_device,
         slot->runtime.stage, slot->runtime.representative_frame_index,
         slot->runtime.include_representative_frame,
-        slot->runtime.include_bucket_sum, slot->runtime.threshold};
+        slot->runtime.include_bucket_sum, slot->cumulative_device,
+        slot->runtime.include_cumulative, slot->runtime.threshold};
+  }
+
+  struct AccumulatorState {
+    uint64_t epoch = 0;  // 0 = never used; accumulation epochs start at 1
+    uint64_t buckets = 0;
+    uint64_t frames = 0;
+    double effective_frames = 0.0;
+  };
+
+  ThinnedStreamPublisher::AccumulationPlan begin_accumulation(
+      const BatchMetadata& metadata,
+      const std::optional<ThinnedStreamPublisher::Reservation>& reservation,
+      cudaStream_t stream) {
+    ThinnedStreamPublisher::AccumulationPlan plan;
+    if (!config.enabled) { return plan; }
+    if (metadata.receiver_id >= receiver_count) {
+      throw std::runtime_error("thinned metadata receiver_id is out of range");
+    }
+    Slot* slot = reservation ? static_cast<Slot*>(reservation->token) : nullptr;
+    ThinnedRuntimeConfig current;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      // A reserved product carries its own runtime copy; use it so the
+      // accumulated stage always equals the published stage.
+      current = slot ? slot->runtime : runtime;
+    }
+    if (!current.include_cumulative) { return plan; }
+    const uint64_t epoch = accumulation_epoch_.load();
+    AccumulatorState& state = accumulator_states[metadata.receiver_id];
+    double* accumulator = accumulators[metadata.receiver_id];
+    if (state.epoch != epoch) {
+      check_cuda(cudaMemsetAsync(accumulator, 0,
+                                 static_cast<size_t>(height) * width *
+                                     sizeof(double),
+                                 stream),
+                 "cudaMemsetAsync thinned accumulator restart");
+      state = AccumulatorState{};
+      state.epoch = epoch;
+    }
+    state.buckets++;
+    state.frames += metadata.frames;
+    // Missing packets leave zero-filled tiles; weight the frame count by the
+    // received fraction so the displayed normalization is not silently high.
+    const double fraction =
+        metadata.expected_packets > 0
+            ? std::min(1.0, static_cast<double>(metadata.received_packets) /
+                                static_cast<double>(metadata.expected_packets))
+            : 1.0;
+    state.effective_frames += fraction * metadata.frames;
+    if (slot) {
+      slot->accumulation_valid = true;
+      slot->accumulation_epoch = state.epoch;
+      slot->accumulated_buckets = state.buckets;
+      slot->accumulated_frames = state.frames;
+      slot->accumulated_effective_frames = state.effective_frames;
+    }
+    plan.active = true;
+    plan.stage = current.stage;
+    plan.threshold = current.threshold;
+    plan.accumulator = accumulator;
+    return plan;
   }
 
   void submit(Slot* slot, cudaStream_t stream) {
@@ -916,6 +1008,11 @@ struct ThinnedStreamPublisher::Impl {
       check_cuda(cudaMemcpyAsync(slot->sum_host, slot->sum_device, frame_bytes,
                                  cudaMemcpyDeviceToHost, stream),
                  "cudaMemcpyAsync thinned sum");
+    }
+    if (slot->runtime.include_cumulative && slot->accumulation_valid) {
+      check_cuda(cudaMemcpyAsync(slot->cumulative_host, slot->cumulative_device,
+                                 frame_bytes, cudaMemcpyDeviceToHost, stream),
+                 "cudaMemcpyAsync thinned cumulative");
     }
     check_cuda(cudaEventRecord(slot->ready, stream),
                "cudaEventRecord thinned slot");
@@ -969,7 +1066,19 @@ struct ThinnedStreamPublisher::Impl {
       json << ",\"representative\"";
     }
     if (slot.runtime.include_bucket_sum) { json << ",\"sum\""; }
-    json << "]}";
+    const bool has_cumulative =
+        slot.runtime.include_cumulative && slot.accumulation_valid;
+    if (has_cumulative) { json << ",\"cumulative\""; }
+    json << "]";
+    if (has_cumulative) {
+      json << ",\"accumulation\":{\"epoch\":" << slot.accumulation_epoch
+           << ",\"buckets\":" << slot.accumulated_buckets
+           << ",\"frames\":" << slot.accumulated_frames
+           << ",\"effective_frames\":" << slot.accumulated_effective_frames
+           << ",\"stage\":\"" << processing_stage_name(slot.runtime.stage)
+           << "\",\"internal_dtype\":\"float64\"}";
+    }
+    json << "}";
     return json.str();
   }
 
@@ -986,7 +1095,9 @@ struct ThinnedStreamPublisher::Impl {
                                sizeof(float);
     const uint32_t payload_parts =
         static_cast<uint32_t>(slot.runtime.include_representative_frame) +
-        static_cast<uint32_t>(slot.runtime.include_bucket_sum);
+        static_cast<uint32_t>(slot.runtime.include_bucket_sum) +
+        static_cast<uint32_t>(slot.runtime.include_cumulative &&
+                              slot.accumulation_valid);
     if (!send_part(socket, topic_value.data(), topic_value.size(), true) ||
         !send_part(socket, json.data(), json.size(), payload_parts > 0)) {
       return false;
@@ -1002,6 +1113,13 @@ struct ThinnedStreamPublisher::Impl {
     if (slot.runtime.include_bucket_sum) {
       remaining--;
       if (!send_part(socket, slot.sum_host, frame_bytes, remaining > 0)) {
+        return false;
+      }
+    }
+    if (slot.runtime.include_cumulative && slot.accumulation_valid) {
+      remaining--;
+      if (!send_part(socket, slot.cumulative_host, frame_bytes,
+                     remaining > 0)) {
         return false;
       }
     }
@@ -1139,10 +1257,11 @@ struct ThinnedStreamPublisher::Impl {
     if (value.stage == ProcessingStage::kCounted) {
       throw std::runtime_error("counted thinned output is not implemented");
     }
-    if (!value.include_representative_frame && !value.include_bucket_sum) {
+    if (!value.include_representative_frame && !value.include_bucket_sum &&
+        !value.include_cumulative) {
       throw std::runtime_error(
           "thinned stream must include a representative frame, bucket sum, "
-          "or both");
+          "or cumulative frame");
     }
     if (value.representative_frame_index >= frames_per_bucket) {
       throw std::runtime_error(
@@ -1154,6 +1273,14 @@ struct ThinnedStreamPublisher::Impl {
     std::lock_guard<std::mutex> lock(mu);
     const bool rate_changed =
         value.total_refresh_hz != runtime.total_refresh_hz;
+    // The accumulated quantity changed (stage, thresholds) or accumulation was
+    // just switched on: start a new accumulation on every receiver.
+    if (value.stage != runtime.stage ||
+        value.threshold.zlp != runtime.threshold.zlp ||
+        value.threshold.core_loss != runtime.threshold.core_loss ||
+        (value.include_cumulative && !runtime.include_cumulative)) {
+      accumulation_epoch_.fetch_add(1);
+    }
     runtime = value;
     if (rate_changed) { next_due = std::chrono::steady_clock::now(); }
   }
@@ -1164,6 +1291,9 @@ struct ThinnedStreamPublisher::Impl {
   uint32_t frames_per_bucket = 0;
   uint32_t receiver_count = 0;
   std::vector<std::unique_ptr<Slot>> slots;
+  std::vector<double*> accumulators;                 // one per receiver
+  std::vector<AccumulatorState> accumulator_states;  // touched by owner thread only
+  std::atomic<uint64_t> accumulation_epoch_{1};
 
   mutable std::mutex mu;
   std::condition_variable cv;
@@ -1211,6 +1341,25 @@ void ThinnedStreamPublisher::submit(const Reservation& reservation,
                                     cudaStream_t stream) {
   if (!reservation) { return; }
   impl_->submit(static_cast<Impl::Slot*>(reservation.token), stream);
+}
+
+ThinnedStreamPublisher::AccumulationPlan
+ThinnedStreamPublisher::begin_accumulation(
+    const BatchMetadata& metadata, const std::optional<Reservation>& reservation,
+    cudaStream_t stream) {
+  return impl_->begin_accumulation(metadata, reservation, stream);
+}
+
+uint64_t ThinnedStreamPublisher::restart_accumulation() {
+  if (!impl_->config.enabled) {
+    throw std::runtime_error(
+        "thinned-stream capability was not allocated; enable it and restart");
+  }
+  return impl_->accumulation_epoch_.fetch_add(1) + 1;
+}
+
+uint64_t ThinnedStreamPublisher::accumulation_epoch() const {
+  return impl_->accumulation_epoch_.load();
 }
 
 void ThinnedStreamPublisher::drain() { impl_->drain(); }

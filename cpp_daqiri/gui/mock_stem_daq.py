@@ -76,6 +76,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "representative_frame_index": 64,
             "include_representative_frame": True,
             "include_bucket_sum": True,
+            "include_cumulative": True,
             "queue_depth": 2,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
         },
@@ -177,6 +178,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "representative_frame_index": 64,
             "include_representative_frame": True,
             "include_bucket_sum": True,
+            "include_cumulative": True,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
             "stats": {
                 "products_queued": 0,
@@ -306,7 +308,12 @@ def handle(state: dict, request: dict) -> dict:
         return state
     if command == "set_runtime":
         if "thinned_stream" in request:
-            update = request["thinned_stream"]
+            update = dict(request["thinned_stream"])
+            accumulation = update.pop("accumulation", None)
+            if accumulation is not None:
+                if accumulation.get("action") != "restart":
+                    raise ValueError("accumulation action must be restart")
+                state["accumulation_epoch"] = state.get("accumulation_epoch", 1) + 1
             state["thinned_stream"].update(update)
             root = state["effective_config"]["thinned_stream"]
             root.update(update)
@@ -393,6 +400,7 @@ def main() -> None:
         f"Mock STEM DAQ: PUB {args.pub_endpoint}, REP {args.control_endpoint}",
         flush=True,
     )
+    cumulative_state: dict = {}
     while running:
         events = dict(poller.poll(20))
         if control in events:
@@ -409,6 +417,15 @@ def main() -> None:
             receiver = batch % 2
             frame = synthetic_frame(receiver, batch, args.height, args.width)
             bucket_sum = frame * (120 + 8 * math.sin(batch / 9))
+            epoch = state.get("accumulation_epoch", 1)
+            if cumulative_state.get("epoch") != epoch:
+                cumulative_state.clear()
+                cumulative_state["epoch"] = epoch
+            record = cumulative_state.setdefault(
+                receiver, {"image": np.zeros_like(bucket_sum, dtype=np.float64), "buckets": 0}
+            )
+            record["image"] += bucket_sum
+            record["buckets"] += 1
             stage = state["thinned_stream"]["processing_stage"]
             topic = f"{state['thinned_stream']['topic_prefix']}/rx/{receiver}/{stage}"
             parts = ["metadata"]
@@ -419,6 +436,9 @@ def main() -> None:
             if state["thinned_stream"]["include_bucket_sum"]:
                 parts.append("sum")
                 payloads.append(bucket_sum.astype("<f4").tobytes())
+            if state["thinned_stream"].get("include_cumulative", True):
+                parts.append("cumulative")
+                payloads.append(record["image"].astype("<f4").tobytes())
             metadata = {
                 "schema": "stem.thinned.v1",
                 "receiver_id": receiver,
@@ -439,6 +459,15 @@ def main() -> None:
                 ],
                 "parts": parts,
             }
+            if "cumulative" in parts:
+                metadata["accumulation"] = {
+                    "epoch": epoch,
+                    "buckets": record["buckets"],
+                    "frames": record["buckets"] * 128,
+                    "effective_frames": float(record["buckets"] * 128),
+                    "stage": stage,
+                    "internal_dtype": "float64",
+                }
             publisher.send_multipart(
                 [
                     topic.encode(),

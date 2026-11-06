@@ -759,7 +759,7 @@ __global__ void stem_extract_representative_and_sum_kernel(
     float* sum_output, uint32_t frames, uint32_t frame_pixels, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold) {
+    float core_threshold, double* accumulator, float* cumulative) {
   const uint32_t stride = blockDim.x * gridDim.x;
   for (uint32_t pixel_idx = blockIdx.x * blockDim.x + threadIdx.x;
        pixel_idx < frame_pixels; pixel_idx += stride) {
@@ -782,6 +782,15 @@ __global__ void stem_extract_representative_and_sum_kernel(
       representative[pixel_idx] = representative_value;
     }
     if (sum_output != nullptr) { sum_output[pixel_idx] = sum; }
+    if (accumulator != nullptr) {
+      // Each thread owns its pixel and one stream launches this kernel per
+      // receiver, so the read-modify-write is race free.
+      const double total = accumulator[pixel_idx] + static_cast<double>(sum);
+      accumulator[pixel_idx] = total;
+      if (cumulative != nullptr) {
+        cumulative[pixel_idx] = static_cast<float>(total);
+      }
+    }
   }
 }
 
@@ -791,7 +800,8 @@ void launch_stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   const uint64_t frame_pixels = static_cast<uint64_t>(height) * width;
   if (frames == 0 || frame_pixels == 0) { return; }
   const uint32_t threads = 256;
@@ -806,7 +816,7 @@ void launch_stem_extract_representative_and_sum(
           input, dark_frame, representative, sum, frames,
           static_cast<uint32_t>(frame_pixels), width, selected_frame,
           subtract_dark, apply_threshold, zlp_width, zlp_threshold,
-          core_threshold);
+          core_threshold, accumulator, cumulative);
   check_cuda_launch("stem_extract_representative_and_sum_kernel");
 }
 
@@ -815,11 +825,12 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -827,11 +838,12 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -839,11 +851,12 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 }  // namespace stem

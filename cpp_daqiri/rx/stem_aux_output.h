@@ -80,6 +80,10 @@ struct ThinnedStreamConfig {
   uint32_t representative_frame_index = 64;
   bool include_representative_frame = true;
   bool include_bucket_sum = true;
+  // Cumulative product: float64 GPU accumulator (one per receiver) of the
+  // per-bucket sums at this stream's stage, snapshotted into every published
+  // product. Updated on EVERY bucket, not only the published ones.
+  bool include_cumulative = true;
   uint32_t queue_depth = 2;
   ThresholdConfig threshold;
 };
@@ -92,6 +96,7 @@ struct ThinnedRuntimeConfig {
   uint32_t representative_frame_index = 64;
   bool include_representative_frame = true;
   bool include_bucket_sum = true;
+  bool include_cumulative = true;
   ThresholdConfig threshold;
 };
 
@@ -189,9 +194,19 @@ class ThinnedStreamPublisher {
     uint32_t representative_frame_index = 0;
     bool include_representative_frame = true;
     bool include_bucket_sum = true;
+    float* cumulative_device = nullptr;
+    bool include_cumulative = false;
     ThresholdConfig threshold;
 
     explicit operator bool() const { return token != nullptr; }
+  };
+
+  // What the pipeline needs to accumulate one bucket (see begin_accumulation).
+  struct AccumulationPlan {
+    bool active = false;
+    ProcessingStage stage = ProcessingStage::kCorrected;
+    ThresholdConfig threshold;
+    double* accumulator = nullptr;  // device float64, height*width
   };
 
   ThinnedStreamPublisher(const ThinnedStreamConfig& config, uint32_t height,
@@ -210,6 +225,19 @@ class ThinnedStreamPublisher {
   void submit(const Reservation& reservation, cudaStream_t stream);
   void drain();
   ThinnedStreamStats stats() const;
+
+  // Called once per bucket by the receiver thread that owns metadata.receiver_id,
+  // BEFORE the stage kernels. Resets that receiver's accumulator on the stream
+  // if the accumulation epoch changed (restart, stage/threshold change), updates
+  // the bucket/frame counters and, when a product is reserved, stores the
+  // counters in it. Returns inactive when cumulative output is off.
+  AccumulationPlan begin_accumulation(
+      const BatchMetadata& metadata, const std::optional<Reservation>& reservation,
+      cudaStream_t stream);
+  // Start a new accumulation (no receiver restart): every receiver zeroes its
+  // accumulator at its next bucket. Returns the new epoch.
+  uint64_t restart_accumulation();
+  uint64_t accumulation_epoch() const;
 
  private:
   struct Impl;
