@@ -103,6 +103,19 @@ struct ProcessorConfig {
   float dynamic_mask_threshold_offset = 500.0f;
   uint32_t dynamic_mask_excluded_edge_rows = 32;
   bool dynamic_mask_two_sided = true;
+
+  // Bad-pixel ("quantized dot") filter on the RAW int16 samples, before every
+  // other operation (top-level YAML node bad_pixel_filter). Available only when
+  // mask_path is set; `enabled` is the initial state and can be switched at
+  // runtime (set_runtime {"bad_pixel_filter": {"enabled": true}}).
+  bool bad_pixel_enabled = false;
+  std::string bad_pixel_mask_path;
+  std::string bad_pixel_mask_dataset = "/bad_pixel_candidates";
+  uint32_t bad_pixel_threshold = 64;
+  uint32_t bad_pixel_radius = 2;
+  uint32_t bad_pixel_excluded_edge_rows = 32;
+  uint32_t bad_pixel_pattern_mask = 0x7F;
+  uint32_t bad_pixel_pattern_value = 0x7C;
 };
 
 struct ReplayerConfig {
@@ -296,6 +309,24 @@ ProcessorConfig parse_processor_cfg(const YAML::Node& root,
             cfg.dynamic_mask_excluded_edge_rows);
     cfg.dynamic_mask_two_sided = p["dynamic_mask_two_sided"].as<bool>(
         cfg.dynamic_mask_two_sided);
+  }
+
+  if (root["bad_pixel_filter"]) {
+    const auto b = root["bad_pixel_filter"];
+    cfg.bad_pixel_enabled = b["enabled"].as<bool>(cfg.bad_pixel_enabled);
+    cfg.bad_pixel_mask_path =
+        b["mask_path"].as<std::string>(cfg.bad_pixel_mask_path);
+    cfg.bad_pixel_mask_dataset =
+        b["mask_dataset"].as<std::string>(cfg.bad_pixel_mask_dataset);
+    cfg.bad_pixel_threshold =
+        b["threshold"].as<uint32_t>(cfg.bad_pixel_threshold);
+    cfg.bad_pixel_radius = b["radius"].as<uint32_t>(cfg.bad_pixel_radius);
+    cfg.bad_pixel_excluded_edge_rows = b["excluded_edge_rows"].as<uint32_t>(
+        cfg.bad_pixel_excluded_edge_rows);
+    cfg.bad_pixel_pattern_mask =
+        b["pattern_mask"].as<uint32_t>(cfg.bad_pixel_pattern_mask);
+    cfg.bad_pixel_pattern_value =
+        b["pattern_value"].as<uint32_t>(cfg.bad_pixel_pattern_value);
   }
 
   return cfg;
@@ -1126,18 +1157,31 @@ class FramePipeline {
     }
     try {
       load_correction_inputs();
+      load_bad_pixel_mask();
+      if ((burst_writer.stage == stem::ProcessingStage::kRawFiltered ||
+           thinned_stream.stage == stem::ProcessingStage::kRawFiltered) &&
+          !bad_pixel_enabled_.load()) {
+        throw std::runtime_error(
+            "processing_stage=raw_filtered needs the bad-pixel filter enabled "
+            "(bad_pixel_filter.enabled=true with a mask_path)");
+      }
     } catch (...) {
       // A mismatching mask can fail after the dark frame was allocated.
       // Constructor failure does not invoke this class's destructor.
       if (gpu_dark_frame_) { cudaFree(gpu_dark_frame_); }
       if (gpu_valid_mask_) { cudaFree(gpu_valid_mask_); }
+      if (gpu_bad_pixel_mask_) { cudaFree(gpu_bad_pixel_mask_); }
+      if (gpu_bad_pixel_replaced_) { cudaFree(gpu_bad_pixel_replaced_); }
       throw;
     }
+    publish_bad_pixel_description();
   }
 
   ~FramePipeline() {
     if (gpu_dark_frame_) { cudaFree(gpu_dark_frame_); }
     if (gpu_valid_mask_) { cudaFree(gpu_valid_mask_); }
+    if (gpu_bad_pixel_mask_) { cudaFree(gpu_bad_pixel_mask_); }
+    if (gpu_bad_pixel_replaced_) { cudaFree(gpu_bad_pixel_replaced_); }
   }
 
   FramePipeline(const FramePipeline&) = delete;
@@ -1237,6 +1281,26 @@ class FramePipeline {
     emit_burst_copy(stem::ProcessingStage::kRaw, original_input, raw_input_type_);
     emit_thinned(stem::ProcessingStage::kRaw, original_input, raw_input_type_,
                  false, false);
+
+    // Optional bad-pixel filter: in place on the raw int16 samples, AFTER the
+    // unfiltered raw outputs above (they were enqueued earlier on this stream)
+    // and BEFORE every other operation, so dark/BLR/corrected/thresholded and
+    // the cumulative sum all see filtered data. The unfiltered raw stays
+    // available for diagnostics; raw_filtered is the filtered raw.
+    if (gpu_bad_pixel_mask_ != nullptr && bad_pixel_enabled_.load() &&
+        raw_input_type_ == stem::SampleType::kInt16) {
+      stem::stem_bad_pixel_filter_int16(
+          reinterpret_cast<int16_t*>(slot->gpu_u16), gpu_bad_pixel_mask_,
+          frames, height_, width_, bad_pixel_threshold_.load(),
+          bad_pixel_radius_.load(), processor_.bad_pixel_excluded_edge_rows,
+          processor_.bad_pixel_pattern_mask,
+          processor_.bad_pixel_pattern_value, gpu_bad_pixel_replaced_, stream);
+      bad_pixel_frames_.fetch_add(frames);
+      emit_burst_copy(stem::ProcessingStage::kRawFiltered, original_input,
+                      raw_input_type_);
+      emit_thinned(stem::ProcessingStage::kRawFiltered, original_input,
+                   raw_input_type_, false, false);
+    }
 
     if (burst_reservation &&
         burst_reservation->stage == stem::ProcessingStage::kDarkSubtracted) {
@@ -1382,6 +1446,58 @@ class FramePipeline {
   void configure_thinned(const stem::ThinnedRuntimeConfig& config) {
     thinned_stream_.configure(config);
   }
+  struct BadPixelState {
+    bool available = false;
+    bool enabled = false;
+    uint32_t threshold = 0;
+    uint32_t radius = 0;
+    uint32_t excluded_edge_rows = 0;
+    uint64_t candidates = 0;
+    uint64_t replaced = 0;
+    uint64_t frames = 0;
+  };
+
+  BadPixelState bad_pixel_state() const {
+    BadPixelState state;
+    state.available = gpu_bad_pixel_mask_ != nullptr;
+    state.enabled = bad_pixel_enabled_.load();
+    state.threshold = bad_pixel_threshold_.load();
+    state.radius = bad_pixel_radius_.load();
+    state.excluded_edge_rows = processor_.bad_pixel_excluded_edge_rows;
+    state.candidates = bad_pixel_candidates_;
+    state.frames = bad_pixel_frames_.load();
+    if (gpu_bad_pixel_replaced_ != nullptr) {
+      unsigned long long replaced = 0;
+      if (cudaMemcpy(&replaced, gpu_bad_pixel_replaced_, sizeof(replaced),
+                     cudaMemcpyDeviceToHost) == cudaSuccess) {
+        state.replaced = replaced;
+      }
+    }
+    return state;
+  }
+
+  // Runtime switch/parameters. Throws when no mask is loaded or a value is out of range.
+  void configure_bad_pixel(bool enabled, uint32_t threshold, uint32_t radius) {
+    if (gpu_bad_pixel_mask_ == nullptr) {
+      if (enabled) {
+        throw std::runtime_error(
+            "bad-pixel filter unavailable: start the receiver with "
+            "bad_pixel_filter.mask_path (and int16 raw samples)");
+      }
+      return;
+    }
+    if (radius < 1 || radius > 4) {
+      throw std::runtime_error("bad_pixel_filter.radius must be 1..4");
+    }
+    if (threshold > 4095) {
+      throw std::runtime_error("bad_pixel_filter.threshold must be 0..4095");
+    }
+    bad_pixel_threshold_.store(threshold);
+    bad_pixel_radius_.store(radius);
+    bad_pixel_enabled_.store(enabled);
+    publish_bad_pixel_description();
+  }
+
   uint64_t restart_accumulation() {
     return thinned_stream_.restart_accumulation();
   }
@@ -1390,6 +1506,82 @@ class FramePipeline {
   }
 
  private:
+  void publish_bad_pixel_description() const {
+    std::ostringstream json;
+    json << "{\"available\":" << (gpu_bad_pixel_mask_ ? "true" : "false")
+         << ",\"enabled\":" << (bad_pixel_enabled_.load() ? "true" : "false")
+         << ",\"threshold\":" << bad_pixel_threshold_.load()
+         << ",\"radius\":" << bad_pixel_radius_.load()
+         << ",\"excluded_edge_rows\":" << processor_.bad_pixel_excluded_edge_rows
+         << ",\"pattern_mask\":" << processor_.bad_pixel_pattern_mask
+         << ",\"pattern_value\":" << processor_.bad_pixel_pattern_value
+         << ",\"candidates\":" << bad_pixel_candidates_ << "}";
+    stem::set_bad_pixel_filter_description(json.str());
+  }
+
+  void load_bad_pixel_mask() {
+    if (processor_.bad_pixel_mask_path.empty()) {
+      if (processor_.bad_pixel_enabled) {
+        throw std::runtime_error(
+            "bad_pixel_filter.enabled=true needs bad_pixel_filter.mask_path");
+      }
+      return;
+    }
+    if (raw_input_type_ != stem::SampleType::kInt16) {
+      throw std::runtime_error(
+          "bad_pixel_filter needs int16 raw samples (stem_rx.sample_encoding: "
+          "twos_complement_12)");
+    }
+    if (processor_.bad_pixel_radius < 1 || processor_.bad_pixel_radius > 4) {
+      throw std::runtime_error("bad_pixel_filter.radius must be 1..4");
+    }
+    if (2 * processor_.bad_pixel_excluded_edge_rows >= height_ ||
+        height_ % 2 != 0) {
+      throw std::runtime_error(
+          "bad_pixel_filter.excluded_edge_rows leaves no imaging rows");
+    }
+#ifndef STEM_DAQIRI_HAVE_HDF5
+    throw std::runtime_error(
+        "bad_pixel_filter.mask_path needs HDF5 support, which this build lacks");
+#else
+    H5::Exception::dontPrint();
+    const uint64_t frame_pixels = static_cast<uint64_t>(height_) * width_;
+    try {
+      Hdf5FrameData mask = read_single_frame_float_dataset(
+          processor_.bad_pixel_mask_path, processor_.bad_pixel_mask_dataset);
+      validate_correction_shape(mask, "bad pixel mask");
+      std::vector<uint8_t> host(frame_pixels, 0);
+      uint64_t candidates = 0;
+      for (uint64_t i = 0; i < frame_pixels; ++i) {
+        if (mask.pixels[i] != 0.0f) {
+          host[i] = 1;
+          ++candidates;
+        }
+      }
+      STEM_CUDA_TRY(cudaMalloc(&gpu_bad_pixel_mask_, frame_pixels));
+      STEM_CUDA_TRY(cudaMemcpy(gpu_bad_pixel_mask_, host.data(), frame_pixels,
+                               cudaMemcpyHostToDevice));
+      STEM_CUDA_TRY(cudaMalloc(&gpu_bad_pixel_replaced_,
+                               sizeof(unsigned long long)));
+      STEM_CUDA_TRY(cudaMemset(gpu_bad_pixel_replaced_, 0,
+                               sizeof(unsigned long long)));
+      bad_pixel_candidates_ = candidates;
+      std::cout << "loaded bad-pixel candidate mask "
+                << processor_.bad_pixel_mask_path << ":" << mask.dataset_path
+                << " (" << candidates << " candidate pixels), filter "
+                << (processor_.bad_pixel_enabled ? "enabled" : "disabled")
+                << " threshold=" << processor_.bad_pixel_threshold
+                << " radius=" << processor_.bad_pixel_radius << "\n";
+    } catch (const H5::Exception& e) {
+      throw std::runtime_error(
+          std::string("failed to load the bad-pixel mask: ") + e.getCDetailMsg());
+    }
+    bad_pixel_threshold_.store(processor_.bad_pixel_threshold);
+    bad_pixel_radius_.store(processor_.bad_pixel_radius);
+    bad_pixel_enabled_.store(processor_.bad_pixel_enabled);
+#endif
+  }
+
   void validate_correction_shape(const Hdf5FrameData& frame,
                                  const std::string& label) const {
     if (frame.height != height_ || frame.width != width_) {
@@ -1466,6 +1658,13 @@ class FramePipeline {
   stem::FrameRowFlips row_flips_;
   float* gpu_dark_frame_ = nullptr;
   float* gpu_valid_mask_ = nullptr;
+  uint8_t* gpu_bad_pixel_mask_ = nullptr;
+  unsigned long long* gpu_bad_pixel_replaced_ = nullptr;
+  std::atomic<bool> bad_pixel_enabled_{false};
+  std::atomic<uint32_t> bad_pixel_threshold_{64};
+  std::atomic<uint32_t> bad_pixel_radius_{2};
+  std::atomic<uint64_t> bad_pixel_frames_{0};
+  uint64_t bad_pixel_candidates_ = 0;
   AsyncFrameSink sink_;
   stem::BurstWriter burst_writer_;
   stem::ThinnedStreamPublisher thinned_stream_;
@@ -1607,6 +1806,29 @@ class RuntimeController {
 
  private:
   void apply_runtime(const YAML::Node& request) {
+    // Handled first so one request can enable the filter AND select raw_filtered.
+    if (request["bad_pixel_filter"]) {
+      const auto node = request["bad_pixel_filter"];
+      const auto state = pipeline_->bad_pixel_state();
+      const bool enabled = node["enabled"].as<bool>(state.enabled);
+      const uint32_t threshold = node["threshold"].as<uint32_t>(state.threshold);
+      const uint32_t radius = node["radius"].as<uint32_t>(state.radius);
+      if (!enabled && state.enabled &&
+          (pipeline_->burst_runtime_state().config.stage ==
+               stem::ProcessingStage::kRawFiltered ||
+           pipeline_->thinned_runtime_state().config.stage ==
+               stem::ProcessingStage::kRawFiltered)) {
+        throw std::runtime_error(
+            "cannot disable the bad-pixel filter while the burst writer or the "
+            "live view uses the raw_filtered stage; change the stage first");
+      }
+      pipeline_->configure_bad_pixel(enabled, threshold, radius);
+      for (auto* root : {&effective_root_, &pending_root_}) {
+        (*root)["bad_pixel_filter"]["enabled"] = enabled;
+        (*root)["bad_pixel_filter"]["threshold"] = threshold;
+        (*root)["bad_pixel_filter"]["radius"] = radius;
+      }
+    }
     if (request["thinned_stream"]) {
       auto state = pipeline_->thinned_runtime_state();
       auto value = state.config;
@@ -1640,6 +1862,12 @@ class RuntimeController {
           parse_processor_cfg(effective_root_, YAML::Node());
       validate_processing_stage(value.stage, processor, value.threshold,
                                 "thinned_stream");
+      if (value.stage == stem::ProcessingStage::kRawFiltered &&
+          !pipeline_->bad_pixel_state().enabled) {
+        throw std::runtime_error(
+            "thinned_stream.processing_stage=raw_filtered needs the bad-pixel "
+            "filter enabled (set_runtime bad_pixel_filter.enabled=true)");
+      }
       pipeline_->configure_thinned(value);
       write_thinned_runtime(effective_root_, value);
       write_thinned_runtime(pending_root_, value);
@@ -1701,6 +1929,12 @@ class RuntimeController {
             parse_processor_cfg(effective_root_, YAML::Node());
         validate_processing_stage(value.stage, processor, value.threshold,
                                   "burst_writer");
+        if (value.stage == stem::ProcessingStage::kRawFiltered &&
+            !pipeline_->bad_pixel_state().enabled) {
+          throw std::runtime_error(
+              "burst_writer.processing_stage=raw_filtered needs the bad-pixel "
+              "filter enabled (set_runtime bad_pixel_filter.enabled=true)");
+        }
         pipeline_->configure_burst(value);
         write_burst_runtime(effective_root_, value);
         write_burst_runtime(pending_root_, value);
@@ -1802,6 +2036,19 @@ class RuntimeController {
     std::filesystem::rename(temporary, path);
   }
 
+  std::string bad_pixel_state_json() const {
+    const auto s = pipeline_->bad_pixel_state();
+    std::ostringstream json;
+    json << "{\"available\":" << (s.available ? "true" : "false")
+         << ",\"enabled\":" << (s.enabled ? "true" : "false")
+         << ",\"threshold\":" << s.threshold << ",\"radius\":" << s.radius
+         << ",\"excluded_edge_rows\":" << s.excluded_edge_rows
+         << ",\"candidates\":" << s.candidates
+         << ",\"replaced\":" << s.replaced
+         << ",\"frames_filtered\":" << s.frames << "}";
+    return json.str();
+  }
+
   std::string state_json(bool ok, const std::string& message = {}) const {
     const auto burst = pipeline_->burst_runtime_state();
     const auto thinned = pipeline_->thinned_runtime_state();
@@ -1883,6 +2130,7 @@ class RuntimeController {
          << ",\"dropped_no_buffer\":"
          << thinned_stats.products_dropped_no_buffer
          << ",\"send_errors\":" << thinned_stats.send_errors << "}}"
+         << ",\"bad_pixel_filter\":" << bad_pixel_state_json()
          << ",\"effective_config\":"
          << yaml_node_to_json(effective_root_)
          << ",\"pending_config\":" << yaml_node_to_json(pending_root_)

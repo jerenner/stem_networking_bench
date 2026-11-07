@@ -231,4 +231,23 @@ void stem_extract_representative_and_sum(
     float core_threshold, cudaStream_t stream,
     double* accumulator = nullptr, float* cumulative = nullptr);
 
+// Bad-pixel ("quantized dot") filter for RAW int16 frames, in place.
+// A pixel is replaced when ALL hold: candidates[pixel] != 0, (value & pattern_mask) == pattern_value (16-bit view, so
+// 128k-4 values including negative ones match 0x7F/0x7C), it lies inside the imaging rows of its half
+// (excluded_edge_rows are skipped at the top of the top half and the bottom of the bottom half), and
+// |value - local median| > threshold. The local median is taken over the pixels of the same half-column within +-radius
+// rows (self excluded, exact zeros = zero-filled missing data excluded; with an even count the floor of the mean of the middle two);
+// at an edge fewer neighbours are used, down to one. radius is 1..4.
+// Deterministic: rows are processed in three launches (row % 3 == 0, 1, 2); pixels handled in one launch are >= 3 rows
+// apart, so no thread reads a pixel another thread of the same launch writes. A later phase therefore sees replacements
+// made by an earlier phase (the CPU reference in scripts/bad_pixel_filter_ref.py does exactly the same).
+// `replaced` (device, may be null) is incremented once per replaced pixel.
+void stem_bad_pixel_filter_int16(int16_t* data, const uint8_t* candidates,
+                                 uint32_t frames, uint32_t height,
+                                 uint32_t width, uint32_t threshold,
+                                 uint32_t radius, uint32_t excluded_edge_rows,
+                                 uint32_t pattern_mask, uint32_t pattern_value,
+                                 unsigned long long* replaced,
+                                 cudaStream_t stream);
+
 }  // namespace stem

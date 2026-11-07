@@ -859,4 +859,98 @@ void stem_extract_representative_and_sum(
       zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
+
+// ---------------------------------------------------------------------------
+// Bad-pixel filter (see stem_kernels.h). One thread per pixel of the rows of
+// this phase (row % 3 == phase); the candidate mask is tested once per pixel,
+// then the thread walks the frames of the bucket.
+// ---------------------------------------------------------------------------
+__global__ void stem_bad_pixel_filter_int16_kernel(
+    int16_t* data, const uint8_t* candidates, uint32_t frames,
+    uint32_t height, uint32_t width, uint32_t phase, uint32_t threshold,
+    uint32_t radius, uint32_t excluded_edge_rows, uint32_t pattern_mask,
+    uint32_t pattern_value, unsigned long long* replaced) {
+  const uint32_t rows_in_phase = height > phase ? (height - phase + 2) / 3 : 0;
+  const uint32_t phase_pixels = rows_in_phase * width;
+  const uint32_t frame_pixels = height * width;
+  const uint32_t half_height = height / 2;
+  const uint32_t stride = blockDim.x * gridDim.x;
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < phase_pixels;
+       i += stride) {
+    const uint32_t row = phase + 3 * (i / width);
+    const uint32_t col = i % width;
+    const uint32_t pixel = row * width + col;
+    if (candidates[pixel] == 0) { continue; }
+    const bool top_half = row < half_height;
+    const uint32_t half_start = top_half ? excluded_edge_rows : half_height;
+    const uint32_t half_end = top_half ? half_height : height - excluded_edge_rows;
+    if (row < half_start || row >= half_end) { continue; }
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+      int16_t* image = data + static_cast<uint64_t>(frame) * frame_pixels;
+      const int value = image[pixel];
+      if ((static_cast<uint32_t>(value) & 0xFFFFu & pattern_mask) !=
+          pattern_value) {
+        continue;
+      }
+      int neighbours[8];
+      int count = 0;
+      for (uint32_t d = 1; d <= radius; ++d) {
+        if (row >= half_start + d) {
+          const int n = image[(row - d) * width + col];
+          if (n != 0) { neighbours[count++] = n; }
+        }
+        if (row + d < half_end) {
+          const int n = image[(row + d) * width + col];
+          if (n != 0) { neighbours[count++] = n; }
+        }
+      }
+      if (count == 0) { continue; }
+      for (int a = 1; a < count; ++a) {  // insertion sort, count <= 8
+        const int key = neighbours[a];
+        int b = a - 1;
+        while (b >= 0 && neighbours[b] > key) {
+          neighbours[b + 1] = neighbours[b];
+          --b;
+        }
+        neighbours[b + 1] = key;
+      }
+      const int median =
+          (count & 1) ? neighbours[count / 2]
+                      : (neighbours[count / 2 - 1] + neighbours[count / 2]) >> 1;
+      const int deviation = value - median;
+      if ((deviation < 0 ? -deviation : deviation) <= static_cast<int>(threshold)) {
+        continue;
+      }
+      image[pixel] = static_cast<int16_t>(median);
+      if (replaced != nullptr) { atomicAdd(replaced, 1ULL); }
+    }
+  }
+}
+
+void stem_bad_pixel_filter_int16(int16_t* data, const uint8_t* candidates,
+                                 uint32_t frames, uint32_t height,
+                                 uint32_t width, uint32_t threshold,
+                                 uint32_t radius, uint32_t excluded_edge_rows,
+                                 uint32_t pattern_mask, uint32_t pattern_value,
+                                 unsigned long long* replaced,
+                                 cudaStream_t stream) {
+  if (frames == 0 || height == 0 || width == 0 || radius == 0 || radius > 4 ||
+      data == nullptr || candidates == nullptr) {
+    return;
+  }
+  const uint32_t threads = 256;
+  for (uint32_t phase = 0; phase < 3; ++phase) {
+    const uint32_t rows_in_phase = height > phase ? (height - phase + 2) / 3 : 0;
+    const uint64_t phase_pixels = static_cast<uint64_t>(rows_in_phase) * width;
+    if (phase_pixels == 0) { continue; }
+    const uint64_t required_blocks = (phase_pixels + threads - 1) / threads;
+    const uint32_t blocks = static_cast<uint32_t>(
+        required_blocks > 65535ULL ? 65535ULL : required_blocks);
+    stem_bad_pixel_filter_int16_kernel<<<blocks, threads, 0, stream>>>(
+        data, candidates, frames, height, width, phase, threshold, radius,
+        excluded_edge_rows, pattern_mask, pattern_value, replaced);
+    check_cuda_launch("stem_bad_pixel_filter_int16_kernel");
+  }
+}
+
 }  // namespace stem

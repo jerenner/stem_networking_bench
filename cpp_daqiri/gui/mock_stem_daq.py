@@ -201,8 +201,16 @@ def merge(target: dict, update: dict) -> None:
             target[key] = value
 
 
+def _bad_pixel(state: dict) -> dict:
+    return state.setdefault("bad_pixel_filter", {
+        "available": True, "enabled": False, "threshold": 64, "radius": 2, "excluded_edge_rows": 32,
+        "candidates": 983040, "replaced": 0, "frames_filtered": 0,
+    })
+
+
 def handle(state: dict, request: dict) -> dict:
     command = request.get("command", "get_state")
+    bad_pixel = _bad_pixel(state)
     instrument = state["instrument"]
     camera = instrument["camera"]
     detector = instrument["detector"]
@@ -307,6 +315,24 @@ def handle(state: dict, request: dict) -> dict:
         state["message"] = message
         return state
     if command == "set_runtime":
+        # same rules as the receiver (stem_rx_main.cpp apply_runtime): filter first, raw_filtered needs it on,
+        # it cannot be switched off while a stage uses raw_filtered
+        if "bad_pixel_filter" in request:
+            node = request["bad_pixel_filter"]
+            enabled = bool(node.get("enabled", bad_pixel["enabled"]))
+            threshold = int(node.get("threshold", bad_pixel["threshold"]))
+            radius = int(node.get("radius", bad_pixel["radius"]))
+            if not enabled and bad_pixel["enabled"] and "raw_filtered" in (
+                    state["burst_writer"]["processing_stage"], state["thinned_stream"]["processing_stage"]):
+                raise ValueError("cannot disable the bad-pixel filter while a stage uses raw_filtered")
+            if not bad_pixel["available"] and enabled:
+                raise ValueError("bad-pixel filter unavailable")
+            if not 1 <= radius <= 4 or not 0 <= threshold <= 4095:
+                raise ValueError("bad_pixel_filter radius must be 1..4, threshold 0..4095")
+            bad_pixel.update({"enabled": enabled, "threshold": threshold, "radius": radius})
+        for section in ("thinned_stream", "burst_writer"):
+            if section in request and request[section].get("processing_stage") == "raw_filtered" and not bad_pixel["enabled"]:
+                raise ValueError(f"{section}.processing_stage=raw_filtered needs the bad-pixel filter enabled")
         if "thinned_stream" in request:
             update = dict(request["thinned_stream"])
             accumulation = update.pop("accumulation", None)
@@ -355,6 +381,9 @@ def handle(state: dict, request: dict) -> dict:
         return state
     if command != "get_state":
         return {"ok": False, "error": f"unknown command {command}"}
+    if bad_pixel["enabled"]:
+        bad_pixel["frames_filtered"] += 128
+        bad_pixel["replaced"] += 20000
     return state
 
 

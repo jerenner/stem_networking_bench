@@ -24,10 +24,24 @@ enum class ProcessingStage {
   kCorrected,
   kThresholded,
   kCounted,
+  // RAW int16 samples after the optional bad-pixel filter (processor stage
+  // before every other operation); only valid while the filter is enabled.
+  kRawFiltered,
 };
 
 ProcessingStage parse_processing_stage(const std::string& value);
 const char* processing_stage_name(ProcessingStage stage);
+// Integer (not float32) stage outputs: raw and raw_filtered.
+inline bool is_raw_integer_stage(ProcessingStage stage) {
+  return stage == ProcessingStage::kRaw || stage == ProcessingStage::kRawFiltered;
+}
+
+// One-line JSON describing the bad-pixel filter ({"enabled":false} when
+// unavailable). Written as the "bad_pixel_filter" attribute of every burst file
+// and into every thinned-stream metadata message, so analyses can tell whether
+// data were filtered. Process-wide, thread safe.
+void set_bad_pixel_filter_description(const std::string& json);
+std::string bad_pixel_filter_description();
 
 struct ThresholdConfig {
   float zlp = 0.0f;

@@ -129,9 +129,13 @@ ProcessingStage parse_processing_stage(const std::string& value) {
     return ProcessingStage::kThresholded;
   }
   if (normalized == "counted") { return ProcessingStage::kCounted; }
+  if (normalized == "raw_filtered" || normalized == "raw-filtered" ||
+      normalized == "filtered_raw") {
+    return ProcessingStage::kRawFiltered;
+  }
   throw std::runtime_error(
-      "processing stage must be raw, dark_subtracted, dark_blr, corrected, "
-      "thresholded, or counted");
+      "processing stage must be raw, raw_filtered, dark_subtracted, dark_blr, "
+      "corrected, thresholded, or counted");
 }
 
 const char* processing_stage_name(ProcessingStage stage) {
@@ -142,8 +146,24 @@ const char* processing_stage_name(ProcessingStage stage) {
     case ProcessingStage::kCorrected: return "corrected";
     case ProcessingStage::kThresholded: return "thresholded";
     case ProcessingStage::kCounted: return "counted";
+    case ProcessingStage::kRawFiltered: return "raw_filtered";
   }
   return "unknown";
+}
+
+namespace {
+std::mutex g_bad_pixel_filter_description_mutex;
+std::string g_bad_pixel_filter_description = "{\"enabled\":false}";
+}  // namespace
+
+void set_bad_pixel_filter_description(const std::string& json) {
+  std::lock_guard<std::mutex> lock(g_bad_pixel_filter_description_mutex);
+  g_bad_pixel_filter_description = json;
+}
+
+std::string bad_pixel_filter_description() {
+  std::lock_guard<std::mutex> lock(g_bad_pixel_filter_description_mutex);
+  return g_bad_pixel_filter_description;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,7 +215,7 @@ struct BurstWriter::Impl {
         frames_per_bucket(bucket_frames),
         receiver_count(receivers),
         raw_input_type(raw_type),
-        output_type(config.stage == ProcessingStage::kRaw
+        output_type(is_raw_integer_stage(config.stage)
                         ? raw_type : SampleType::kFloat32) {
     // An unallocated burst writer cannot meaningfully be armed. Keeping this
     // false also prevents control clients from presenting a disabled capability
@@ -456,6 +476,8 @@ struct BurstWriter::Impl {
     write_u32_attribute(dataset, "frames_per_bucket", frames_per_bucket);
     write_string_attribute(dataset, "processing_stage",
                            processing_stage_name(job.runtime.stage));
+    write_string_attribute(dataset, "bad_pixel_filter",
+                           bad_pixel_filter_description());
     write_string_attribute(dataset, "interface_name", first.interface_name);
     write_string_attribute(dataset, "assembly_mode",
                            first.assembly_mode());
@@ -597,7 +619,7 @@ struct BurstWriter::Impl {
           "buckets_per_capture exceeds the startup allocation; restart with "
           "a larger burst_writer.buckets_per_capture");
     }
-    const SampleType requested_type = value.stage == ProcessingStage::kRaw
+    const SampleType requested_type = is_raw_integer_stage(value.stage)
         ? raw_input_type : SampleType::kFloat32;
     if (requested_type != output_type) {
       throw std::runtime_error(
@@ -1057,7 +1079,8 @@ struct ThinnedStreamPublisher::Impl {
          << ",\"detector_row_layout_version\":" << slot.metadata.row_flips.layout_version
          << ",\"processing_stage\":\""
          << processing_stage_name(slot.runtime.stage)
-         << "\",\"dtype\":\"float32\",\"byte_order\":\"little\""
+         << "\",\"bad_pixel_filter\":" << bad_pixel_filter_description()
+         << ",\"dtype\":\"float32\",\"byte_order\":\"little\""
          << ",\"height\":" << height << ",\"width\":" << width
          << ",\"representative_frame_index\":"
          << slot.runtime.representative_frame_index

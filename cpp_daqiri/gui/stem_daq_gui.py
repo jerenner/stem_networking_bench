@@ -204,6 +204,7 @@ def plan_alignment(
 
 STAGES = [
     "raw",
+    "raw_filtered",
     "dark_subtracted",
     "dark_blr",
     "corrected",
@@ -839,6 +840,28 @@ class MainWindow(QtWidgets.QMainWindow):
     def _runtime_tab(self) -> QtWidgets.QWidget:
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
+
+        bad_pixel = QtWidgets.QGroupBox("Bad-pixel filter (raw samples, before every other step)")
+        bp_form = QtWidgets.QFormLayout(bad_pixel)
+        self.bp_status = QtWidgets.QLabel("state not read yet")
+        self.bp_status.setWordWrap(True)
+        self.bp_status.setObjectName("subtitle")
+        bp_form.addRow(self.bp_status)
+        self.bp_enable = add_row(bp_form, "Enable filter", QtWidgets.QCheckBox())
+        self.bp_enable.setToolTip(
+            "Replaces the quantized 'dot' words (128k-4) on the candidate ADC channels by the median of the pixel's half-column "
+            "neighbours. Everything downstream (dark, BLR, corrected, cumulative, 'raw_filtered' bursts) sees filtered data; "
+            "the 'raw' stage stays unfiltered. Take darks with the filter ON."
+        )
+        self.bp_threshold = add_row(bp_form, "Deviation threshold (counts)", spin(0, 4095, 64))
+        self.bp_threshold.setToolTip("A pixel is replaced only if it differs from the local median by MORE than this (both signs).")
+        self.bp_radius = add_row(bp_form, "Neighbour radius (rows)", spin(1, 4, 2))
+        self.bp_radius.setToolTip("Median of the same-half-column pixels within +-radius rows (zero-filled pixels ignored; edges use fewer).")
+        self.bp_apply = QtWidgets.QPushButton("Apply bad-pixel filter settings")
+        self.bp_apply.clicked.connect(self.apply_bad_pixel)
+        bp_form.addRow(self.bp_apply)
+        layout.addWidget(bad_pixel)
+        self.bp_last = None  # (time, replaced, frames) of the previous state poll, for the replaced-per-frame rate
 
         thinned = QtWidgets.QGroupBox("Thinned visualization stream")
         form = QtWidgets.QFormLayout(thinned)
@@ -1516,6 +1539,47 @@ class MainWindow(QtWidgets.QMainWindow):
             )
         self.rendered_views.add(view_key)
 
+    def apply_bad_pixel(self) -> None:
+        request = {
+            "command": "set_runtime",
+            "bad_pixel_filter": {
+                "enabled": self.bp_enable.isChecked(),
+                "threshold": self.bp_threshold.value(),
+                "radius": self.bp_radius.value(),
+            },
+        }
+        self.send_control("apply_bad_pixel", request)
+
+    def update_bad_pixel_status(self, state: dict) -> None:
+        """Called on every state poll: status line, widget availability, and the raw_filtered stage entries."""
+        info = state.get("bad_pixel_filter") or {}
+        available = bool(info.get("available"))
+        enabled = bool(info.get("enabled"))
+        for widget in (self.bp_enable, self.bp_threshold, self.bp_radius, self.bp_apply):
+            widget.setEnabled(available)
+        if not available:
+            self.bp_status.setText(
+                "NOT AVAILABLE: the receiver was started without bad_pixel_filter.mask_path "
+                "(see scripts/make_bad_pixel_mask.py). 'raw_filtered' cannot be used."
+            )
+        else:
+            now = time.monotonic()
+            replaced, frames = int(info.get("replaced", 0)), int(info.get("frames_filtered", 0))
+            rate = ""
+            if enabled and self.bp_last is not None and frames > self.bp_last[2]:
+                rate = f"  |  {(replaced - self.bp_last[1]) / (frames - self.bp_last[2]):.1f} pixels replaced per frame"
+            self.bp_last = (now, replaced, frames)
+            self.bp_status.setText(
+                f"{'ENABLED' if enabled else 'disabled'}  |  threshold {info.get('threshold')}, radius {info.get('radius')}, "
+                f"{info.get('candidates', 0):,} candidate pixels  |  {replaced:,} replaced in {frames:,} frames{rate}"
+            )
+        # 'raw_filtered' only makes sense while the filter is on: grey it out otherwise (the receiver refuses it too)
+        for widget in (self.thin_stage, self.burst_stage):
+            model = widget.model()
+            index = widget.findText("raw_filtered")
+            if index >= 0 and hasattr(model, "item") and model.item(index) is not None:
+                model.item(index).setEnabled(enabled)
+
     def apply_thinned(self) -> None:
         request = {
             "command": "set_runtime",
@@ -1636,8 +1700,11 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         container_dir = self.dark_options["container_dir"].rstrip("/")
+        # With the bad-pixel filter on, the dark must be built from the SAME filtered samples the live data go through.
+        burst_stage = "raw_filtered" if (state.get("bad_pixel_filter") or {}).get("enabled") else "raw"
         self.dark_job = {
             "stage": "capturing",
+            "burst_stage": burst_stage,
             "stamp": stamp,
             "started": time.monotonic(),
             "baseline": int(burst["stats"]["captures_written"]),
@@ -1648,14 +1715,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.aligned_since_dark = False
         self._update_dark_warning()
         self.dark_button.setEnabled(False)
-        self._dark_status(f"Capturing raw bursts ({stamp})")
+        self._dark_status(f"Capturing {burst_stage} bursts ({stamp})")
         self.send_control(
             "dark_arm",
             {
                 "command": "set_runtime",
                 "burst_writer": {
                     "action": "arm",
-                    "processing_stage": "raw",
+                    "processing_stage": burst_stage,
                     "filepath_template": (
                         f"{container_dir}/raw/dark_{stamp}_rx{{receiver}}_{{capture}}_{{stage}}.h5"
                     ),
@@ -1774,7 +1841,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _run_dark_helper(self, job: dict) -> None:
         o = self.dark_options
         archive = o["archive_dir"].rstrip("/")
-        pattern = f"{archive}/raw/dark_{job['stamp']}_rx*_raw.h5"
+        pattern = f"{archive}/raw/dark_{job['stamp']}_rx*_{job.get('burst_stage', 'raw')}.h5"
         cmd = (
             f"cd {o['repo']} && python3 -m scripts.dark.take_dark_from_bursts"
             f" --bursts {shlex.quote(pattern)}"
@@ -2814,6 +2881,7 @@ class MainWindow(QtWidgets.QMainWindow):
             burst_label, burst_good = "IDLE", True
             self.burst_state.setToolTip("Burst capability is allocated but not armed.")
         self.burst_state.set_state(burst_label, burst_good)
+        self.update_bad_pixel_status(state)
         for button in self.burst_live_buttons:
             button.setEnabled(burst_available and running)
             if not running:
@@ -2826,6 +2894,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "instrument": state.get("instrument", {}),
             "supervisor": state.get("supervisor", {}),
             "acquisition": acquisition,
+            "bad_pixel_filter": state.get("bad_pixel_filter", {}),
             "burst_writer": {
                 key: burst[key]
                 for key in ["capability_enabled", "armed", "busy", "capacity_buckets", "stats"]
@@ -2853,6 +2922,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.restart_baseline = None
 
     def _populate_controls(self, state: dict, burst: dict, thinned: dict) -> None:
+        bp = state.get("bad_pixel_filter") or {}
+        self.bp_enable.setChecked(bool(bp.get("enabled", False)))
+        self.bp_threshold.setValue(int(bp.get("threshold", 64)))
+        self.bp_radius.setValue(int(bp.get("radius", 2)))
         self._set_combo(self.thin_stage, thinned["processing_stage"])
         self.thin_publish.setChecked(thinned["publishing"])
         self.thin_rate.setValue(thinned["total_refresh_hz"])
