@@ -1251,7 +1251,7 @@ class FramePipeline {
 
     // Samples replaced by the bad-pixel filter (bit per sample); null when the filter
     // did not run or zero_flagged is off. Used to set them to 0 after the dark subtraction.
-    const uint32_t* flag_bits = nullptr;
+    uint32_t* flag_bits = nullptr;
 
     const auto emit_thinned = [&](stem::ProcessingStage stage,
                                   const void* input, stem::SampleType input_type,
