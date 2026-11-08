@@ -456,6 +456,7 @@ class MainWindow(QtWidgets.QMainWindow):
     control_request = QtCore.Signal(str, object)
     dark_result = QtCore.Signal(object)
     board_result = QtCore.Signal(object)
+    save_message = QtCore.Signal(str)
 
     def __init__(
         self,
@@ -484,6 +485,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.aligned_since_dark = False  # coarse/deskew changed by "Align frames" after the dark
         self.control_endpoint = control_endpoint
         self.board_result.connect(self.on_board_result)
+        self.save_message.connect(lambda text: self.statusBar().showMessage(text, 20000))
         self.setWindowTitle(
             "STEM DAQ Control" if controls_only else "STEM DAQ Console"
         )
@@ -640,8 +642,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.save_cum = QtWidgets.QPushButton("Save cumulative")
         self.save_cum.setToolTip(
             "Save the current cumulative image of the selected receiver, and its column profile "
-            "(mean over imaging rows 32..991), time stamped, as .npz files in the 'cumulative_saves' folder "
-            "next to the GUI."
+            "(mean over imaging rows 32..991), time stamped, as .npz files: in 'cumulative_saves' next to the GUI "
+            "and in '<burst folder>/cumulative_saves' on the receiver host (ssh)."
         )
         self.save_cum.clicked.connect(self.save_cumulative)
         tools.addWidget(self.save_cum)
@@ -1639,10 +1641,60 @@ class MainWindow(QtWidgets.QMainWindow):
             column_map=map_name,
             saved_local_time=stamp,
         )
-        np.savez(os.path.join(folder, base + ".npz"), cumulative=mapped, cumulative_unmapped=raw,
-                 info=json.dumps(info))
-        np.savez(os.path.join(folder, base + "_profile.npz"), profile=profile, rows="32..991", info=json.dumps(info))
-        self.statusBar().showMessage(f"Saved {base}.npz and {base}_profile.npz in {folder}", 15000)
+        import io
+
+        blobs = {}
+        for name, arrays in (
+            (base + ".npz", dict(cumulative=mapped, cumulative_unmapped=raw, info=json.dumps(info))),
+            (base + "_profile.npz", dict(profile=profile, rows="32..991", info=json.dumps(info))),
+        ):
+            buffer = io.BytesIO()
+            np.savez(buffer, **arrays)
+            blobs[name] = buffer.getvalue()
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(blobs[name])
+        remote = self.remote_burst_folder()
+        if remote is None:
+            self.statusBar().showMessage(f"Saved locally in {folder} (no igx burst folder known)", 15000)
+            return
+        self.statusBar().showMessage(f"Saved locally in {folder}; copying to {remote[0]}:{remote[1]} ...", 15000)
+        threading.Thread(target=self._upload_saves, args=(remote, blobs), daemon=True).start()
+
+    def remote_burst_folder(self):
+        """(ssh host, host path) of '<burst folder>/cumulative_saves' on the receiver host, or None.
+
+        The burst folder is the directory of the burst filepath template (container path, normally /data); it is
+        mapped to the host through the dark archive mount (host archive_dir <-> container_dir)."""
+        o = self.dark_options
+        if not (o.get("host") and o.get("archive_dir") and o.get("container_dir")):
+            return None
+        burst_dir = os.path.dirname(self.burst_path.text().strip()).rstrip("/") or "/data"
+        host_parts = o["archive_dir"].rstrip("/").split("/")
+        cont_parts = o["container_dir"].rstrip("/").split("/")
+        while host_parts and cont_parts and host_parts[-1] == cont_parts[-1]:
+            host_parts.pop()
+            cont_parts.pop()
+        host_mount, cont_mount = "/".join(host_parts), "/".join(cont_parts)
+        if not cont_mount or not (burst_dir == cont_mount or burst_dir.startswith(cont_mount + "/")):
+            return None
+        return o["host"], f"{host_mount}{burst_dir[len(cont_mount):]}/cumulative_saves"
+
+    def _upload_saves(self, remote, blobs: dict) -> None:
+        host, folder = remote
+        try:
+            for name, data in blobs.items():
+                target = f"{folder}/{name}"
+                run = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                     f"mkdir -p {folder} && cat > {target}.part && mv {target}.part {target}"],
+                    input=data, capture_output=True, timeout=120,
+                )
+                if run.returncode != 0:
+                    raise RuntimeError(run.stderr.decode(errors="replace").strip()[-200:] or f"exit {run.returncode}")
+            message = f"Saved on {host}:{folder} (and locally)"
+        except Exception as error:  # pragma: no cover - environment dependent
+            message = f"igx copy FAILED ({error}); the local copy is saved"
+        self.save_message.emit(message)
 
     def apply_bad_pixel(self) -> None:
         request = {
