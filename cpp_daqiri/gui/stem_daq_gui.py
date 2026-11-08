@@ -637,6 +637,14 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.restart_accum.clicked.connect(self.restart_accumulation)
         tools.addWidget(self.restart_accum)
+        self.save_cum = QtWidgets.QPushButton("Save cumulative")
+        self.save_cum.setToolTip(
+            "Save the current cumulative image of the selected receiver, and its column profile "
+            "(mean over imaging rows 32..991), time stamped, as .npz files in the 'cumulative_saves' folder "
+            "next to the GUI."
+        )
+        self.save_cum.clicked.connect(self.save_cumulative)
+        tools.addWidget(self.save_cum)
         self.lock_cum_levels = QtWidgets.QCheckBox("Lock cumulative levels")
         self.lock_cum_levels.setToolTip(
             "Keep the colour scale of the Cumulative tab fixed at the first image after a restart, "
@@ -657,6 +665,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.viewer_tabs.addTab(self.sum_view, "128-frame sum")
         self.viewer_tabs.addTab(self.cumulative_view, "Cumulative")
         self.viewer_tabs.addTab(self.profile_plot, "Column profile")
+        self.cum_profile_plot = pg.PlotWidget()
+        self.cum_profile_plot.setLabel("bottom", "Detector column")
+        self.cum_profile_plot.setLabel("left", "Mean cumulative signal (imaging rows)")
+        self.cum_profile_plot.showGrid(x=True, y=True, alpha=0.2)
+        self.viewer_tabs.addTab(self.cum_profile_plot, "Cumulative profile")
         self.viewer_tabs.currentChanged.connect(self.refresh_view)
         layout.addWidget(self.viewer_tabs, 1)
         return panel
@@ -1571,13 +1584,65 @@ class MainWindow(QtWidgets.QMainWindow):
             profile_source = arrays.get("sum", arrays.get("representative"))
             if profile_source is None:
                 return
-            profile = np.nanmean(profile_source, axis=0)
+            profile = np.nanmean(imaging_rows(profile_source), axis=0)  # imaging rows only
             self.profile_plot.clear()
             self.profile_plot.plot(
                 profile,
                 pen=pg.mkPen("#e1763f", width=1.5),
             )
+        elif tab == 4:
+            combined = self.combined_cumulative()
+            if combined is None:
+                self.product_label.setText(
+                    "Cumulative profile: no data yet (receiver must send the cumulative part)"
+                )
+                return
+            image = combined["image"]
+            if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
+                image = apply_column_map(image, column_map)
+            self.cum_profile_plot.clear()
+            self.cum_profile_plot.plot(
+                np.nanmean(imaging_rows(image), axis=0), pen=pg.mkPen("#3f8fe1", width=1.5)
+            )
+            self.product_label.setText(
+                f"cumulative profile  |  epoch {combined['epoch']}  |  receiver {combined['receivers'][0]}  |  "
+                f"{combined['buckets']} buckets  |  {combined['frames']} frames"
+            )
         self.rendered_views.add(view_key)
+
+    def save_cumulative(self) -> None:
+        """Save the selected receiver's current cumulative image and its imaging-row column profile (.npz, time stamped)."""
+        combined = self.combined_cumulative()
+        if combined is None:
+            self.statusBar().showMessage("Save cumulative: no cumulative data yet", 8000)
+            return
+        raw = np.asarray(combined["image"])
+        product = self.products.get(combined["receivers"][0])
+        metadata = product.metadata if product is not None else {}
+        map_name = self.column_map.currentText()
+        column_map = COLUMN_MAPS.get(map_name)
+        mapped = raw
+        if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
+            mapped = apply_column_map(raw, column_map)
+        profile = np.nanmean(imaging_rows(mapped), axis=0)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cumulative_saves")
+        os.makedirs(folder, exist_ok=True)
+        base = f"cumulative_rx{combined['receivers'][0]}_{stamp}"
+        info = dict(
+            receiver=combined["receivers"][0],
+            epoch=combined["epoch"],
+            buckets=combined["buckets"],
+            frames=combined["frames"],
+            effective_frames=combined["effective_frames"],
+            stage=str(metadata.get("processing_stage", "")),
+            column_map=map_name,
+            saved_local_time=stamp,
+        )
+        np.savez(os.path.join(folder, base + ".npz"), cumulative=mapped, cumulative_unmapped=raw,
+                 info=json.dumps(info))
+        np.savez(os.path.join(folder, base + "_profile.npz"), profile=profile, rows="32..991", info=json.dumps(info))
+        self.statusBar().showMessage(f"Saved {base}.npz and {base}_profile.npz in {folder}", 15000)
 
     def apply_bad_pixel(self) -> None:
         request = {
