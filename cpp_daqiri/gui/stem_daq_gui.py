@@ -330,6 +330,43 @@ class Badge(QtWidgets.QLabel):
         )
 
 
+class ElidedLabel(QtWidgets.QLabel):
+    """One-line label whose text length never changes the layout: it ignores its text for sizing and elides on the right
+    (full text in the tooltip), so a longer product line cannot resize the toolbar row or rescale the image pane."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt API name)
+        self._full = text
+        self.setToolTip(text)
+        self._elide()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        width = max(self.width() - 4, 10)
+        super().setText(self.fontMetrics().elidedText(self._full, QtCore.Qt.TextElideMode.ElideRight, width))
+
+    def sizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(200, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QtCore.QSize:  # noqa: N802
+        return QtCore.QSize(40, super().sizeHint().height())
+
+
+def imaging_rows(image: np.ndarray) -> np.ndarray:
+    """Rows 32..991 of a full 1024-row detector image (the first/last 32 are reference/BLR rows); other shapes unchanged."""
+    if image.ndim == 2 and image.shape[0] == 1024:
+        return image[32:992]
+    return image
+
+
 class DetectorImageView(pg.PlotWidget):
     """Lean detector image canvas without ImageView histogram/LUT recomputation."""
 
@@ -339,6 +376,9 @@ class DetectorImageView(pg.PlotWidget):
         self.addItem(self.image_item)
         self.setLabel("bottom", "Detector column")
         self.setLabel("left", "Detector row")
+        # Fixed axis sizes: changing tick-label widths (e.g. 999 -> 1000) must not shift the plot area.
+        self.getAxis("left").setWidth(64)
+        self.getAxis("bottom").setHeight(44)
         self.showGrid(x=True, y=True, alpha=0.12)
         self.getViewBox().invertY(True)
         self.limited_shape: tuple[int, ...] | None = None
@@ -568,7 +608,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.receiver = combo(["0", "1"])
         self.receiver.currentIndexChanged.connect(self.refresh_view)
         tools.addWidget(self.receiver)
-        self.product_label = QtWidgets.QLabel("No products received")
+        self.product_label = ElidedLabel("No products received")
         self.product_label.setObjectName("subtitle")
         tools.addWidget(self.product_label, 1)
         self.auto_levels = QtWidgets.QCheckBox("Auto levels")
@@ -1508,10 +1548,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self.accumulation_started
                 else "receiver start/last restart"
             )
-            sample = image[::8, ::8]
+            sample = imaging_rows(image)[::8, ::8]  # imaging rows only (not the reference/BLR rows)
             finite = sample[np.isfinite(sample)]
             stats = (
-                f"mean {float(finite.mean()):.4g}  max {float(finite.max()):.4g}"
+                f"mean {float(finite.mean()):.4g}  max {float(finite.max()):.4g} (imaging rows)"
                 if finite.size
                 else "no finite pixels"
             )
