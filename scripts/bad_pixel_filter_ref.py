@@ -13,19 +13,30 @@ import numpy as np
 H, W = 1024, 3840
 
 
-def filter_frames(x, candidates, threshold=64, radius=2, edge_rows=32, pattern_mask=0x7F, pattern_value=0x7C):
-    """x: int16 [F, H, W]; returns (filtered copy, number of replaced pixels)."""
+def filter_frames(x, candidates, threshold=64, radius=2, edge_rows=32, pattern_mask=0x7F, pattern_value=0x7C,
+                  filter_reference_rows=False, return_flags=False):
+    """x: int16 [F, H, W]; returns (filtered copy, number of replaced pixels) or, with return_flags, (copy, n, bool flags [F,H,W]).
+    filter_reference_rows: the edge_rows reference rows at the top of the top half / bottom of the bottom half are filtered too,
+    each block as its own region (neighbours never cross into the imaging rows)."""
     if not 1 <= radius <= 4:
         raise ValueError("radius must be 1..4")
     y = x.copy()
     n_frames, height, width = y.shape
     half = height // 2
     replaced = 0
+    flags = np.zeros(y.shape, bool)
     cand = candidates != 0
     for phase in range(3):
         for row in range(phase, height, 3):
-            start, end = (edge_rows, half) if row < half else (half, height - edge_rows)
-            if row < start or row >= end:
+            if row < edge_rows:
+                start, end = 0, edge_rows
+            elif row < half:
+                start, end = edge_rows, half
+            elif row < height - edge_rows:
+                start, end = half, height - edge_rows
+            else:
+                start, end = height - edge_rows, height
+            if (row < edge_rows or row >= height - edge_rows) and not filter_reference_rows:
                 continue
             cols = np.nonzero(cand[row])[0]
             if len(cols) == 0:
@@ -58,5 +69,6 @@ def filter_frames(x, candidates, threshold=64, radius=2, edge_rows=32, pattern_m
             if replace.any():
                 f_idx, c_idx = np.nonzero(replace)
                 y[f_idx, row, cols[c_idx]] = median[f_idx, c_idx].astype(np.int16)
+                flags[f_idx, row, cols[c_idx]] = True
                 replaced += int(replace.sum())
-    return y, replaced
+    return (y, replaced, flags) if return_flags else (y, replaced)

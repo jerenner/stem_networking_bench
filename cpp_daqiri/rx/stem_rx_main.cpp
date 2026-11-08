@@ -116,6 +116,10 @@ struct ProcessorConfig {
   uint32_t bad_pixel_excluded_edge_rows = 32;
   uint32_t bad_pixel_pattern_mask = 0x7F;
   uint32_t bad_pixel_pattern_value = 0x7C;
+  // Also filter the reference/BLR rows (each block as its own region).
+  bool bad_pixel_filter_reference_rows = false;
+  // Set the samples the filter replaced to 0 after the dark subtraction (all float stages and dark_subtracted).
+  bool bad_pixel_zero_flagged = true;
 };
 
 struct ReplayerConfig {
@@ -327,6 +331,10 @@ ProcessorConfig parse_processor_cfg(const YAML::Node& root,
         b["pattern_mask"].as<uint32_t>(cfg.bad_pixel_pattern_mask);
     cfg.bad_pixel_pattern_value =
         b["pattern_value"].as<uint32_t>(cfg.bad_pixel_pattern_value);
+    cfg.bad_pixel_filter_reference_rows = b["filter_reference_rows"].as<bool>(
+        cfg.bad_pixel_filter_reference_rows);
+    cfg.bad_pixel_zero_flagged =
+        b["zero_flagged"].as<bool>(cfg.bad_pixel_zero_flagged);
   }
 
   return cfg;
@@ -806,6 +814,8 @@ struct OutputSlot {
   float* gpu_reduced = nullptr;
   float* gpu_batch_mean = nullptr;
   float* gpu_blr_baseline = nullptr;
+  uint32_t* gpu_bad_bits = nullptr;  // one bit per sample replaced by the bad-pixel filter
+  uint64_t bad_bits_words = 0;
   cudaEvent_t ready = nullptr;
   std::atomic<bool> leased{false};
   uint64_t batch_index = 0;
@@ -1206,6 +1216,11 @@ class FramePipeline {
       STEM_CUDA_TRY(
           cudaMalloc(&slot->gpu_batch_mean, frame_pixels * sizeof(float)));
     }
+    if (gpu_bad_pixel_mask_ != nullptr && processor_.bad_pixel_zero_flagged) {
+      slot->bad_bits_words = (full_values + 31) / 32;
+      STEM_CUDA_TRY(cudaMalloc(&slot->gpu_bad_bits,
+                               slot->bad_bits_words * sizeof(uint32_t)));
+    }
     if (processor_.apply_blr_correction) {
       const uint32_t blr_bins =
           processor_.blr_zlp_width / processor_.blr_zlp_group_columns +
@@ -1233,6 +1248,10 @@ class FramePipeline {
         raw_input_type_ == stem::SampleType::kFloat32
             ? static_cast<const void*>(slot->gpu_float)
             : static_cast<const void*>(slot->gpu_u16);
+
+    // Samples replaced by the bad-pixel filter (bit per sample); null when the filter
+    // did not run or zero_flagged is off. Used to set them to 0 after the dark subtraction.
+    const uint32_t* flag_bits = nullptr;
 
     const auto emit_thinned = [&](stem::ProcessingStage stage,
                                   const void* input, stem::SampleType input_type,
@@ -1265,6 +1284,10 @@ class FramePipeline {
             accumulate_here && publish_here &&
                     thinned_reservation->include_cumulative
                 ? thinned_reservation->cumulative_device
+                : nullptr,
+            (stage == stem::ProcessingStage::kDarkSubtracted &&
+             input_type != stem::SampleType::kFloat32)
+                ? flag_bits
                 : nullptr);
       });
       if (publish_here) {
@@ -1289,12 +1312,21 @@ class FramePipeline {
     // available for diagnostics; raw_filtered is the filtered raw.
     if (gpu_bad_pixel_mask_ != nullptr && bad_pixel_enabled_.load() &&
         raw_input_type_ == stem::SampleType::kInt16) {
+      if (slot->gpu_bad_bits != nullptr) {
+        STEM_CUDA_TRY(cudaMemsetAsync(
+            slot->gpu_bad_bits, 0,
+            ((static_cast<uint64_t>(frames) * height_ * width_ + 31) / 32) *
+                sizeof(uint32_t),
+            stream));
+        flag_bits = slot->gpu_bad_bits;
+      }
       stem::stem_bad_pixel_filter_int16(
           reinterpret_cast<int16_t*>(slot->gpu_u16), gpu_bad_pixel_mask_,
           frames, height_, width_, bad_pixel_threshold_.load(),
           bad_pixel_radius_.load(), processor_.bad_pixel_excluded_edge_rows,
           processor_.bad_pixel_pattern_mask,
-          processor_.bad_pixel_pattern_value, gpu_bad_pixel_replaced_, stream);
+          processor_.bad_pixel_pattern_value, gpu_bad_pixel_replaced_,
+          processor_.bad_pixel_filter_reference_rows, flag_bits, stream);
       bad_pixel_frames_.fetch_add(frames);
       emit_burst_copy(stem::ProcessingStage::kRawFiltered, original_input,
                       raw_input_type_);
@@ -1312,6 +1344,11 @@ class FramePipeline {
             processor_.blr_zlp_group_columns,
             processor_.blr_core_group_columns, true, false, false, stream);
       });
+      if (flag_bits != nullptr) {
+        stem::stem_zero_flagged_float(
+            static_cast<float*>(burst_reservation->device_ptr), flag_bits,
+            frames, height_, width_, stream);
+      }
       burst_writer_.submit_direct(*burst_reservation, stream);
     }
     emit_thinned(stem::ProcessingStage::kDarkSubtracted, original_input,
@@ -1344,6 +1381,13 @@ class FramePipeline {
             processor_.subtract_dark_frame, processor_.apply_blr_correction,
             processor_.apply_dynamic_half_column_mask, stream);
       });
+
+      // Option C: the samples the bad-pixel filter replaced are 0 from here on (after
+      // dark + BLR), so dark_blr/corrected/thresholded/cumulative never see them.
+      if (flag_bits != nullptr) {
+        stem::stem_zero_flagged_float(slot->gpu_float, flag_bits, frames,
+                                      height_, width_, stream);
+      }
 
       emit_burst_copy(stem::ProcessingStage::kDarkBlr, slot->gpu_float,
                       stem::SampleType::kFloat32);
@@ -1455,6 +1499,8 @@ class FramePipeline {
     uint64_t candidates = 0;
     uint64_t replaced = 0;
     uint64_t frames = 0;
+    bool filter_reference_rows = false;
+    bool zero_flagged = false;
   };
 
   BadPixelState bad_pixel_state() const {
@@ -1466,6 +1512,8 @@ class FramePipeline {
     state.excluded_edge_rows = processor_.bad_pixel_excluded_edge_rows;
     state.candidates = bad_pixel_candidates_;
     state.frames = bad_pixel_frames_.load();
+    state.filter_reference_rows = processor_.bad_pixel_filter_reference_rows;
+    state.zero_flagged = processor_.bad_pixel_zero_flagged;
     if (gpu_bad_pixel_replaced_ != nullptr) {
       unsigned long long replaced = 0;
       if (cudaMemcpy(&replaced, gpu_bad_pixel_replaced_, sizeof(replaced),
@@ -1515,6 +1563,8 @@ class FramePipeline {
          << ",\"excluded_edge_rows\":" << processor_.bad_pixel_excluded_edge_rows
          << ",\"pattern_mask\":" << processor_.bad_pixel_pattern_mask
          << ",\"pattern_value\":" << processor_.bad_pixel_pattern_value
+         << ",\"filter_reference_rows\":" << (processor_.bad_pixel_filter_reference_rows ? "true" : "false")
+         << ",\"zero_flagged\":" << (processor_.bad_pixel_zero_flagged ? "true" : "false")
          << ",\"candidates\":" << bad_pixel_candidates_ << "}";
     stem::set_bad_pixel_filter_description(json.str());
   }
@@ -2045,7 +2095,9 @@ class RuntimeController {
          << ",\"excluded_edge_rows\":" << s.excluded_edge_rows
          << ",\"candidates\":" << s.candidates
          << ",\"replaced\":" << s.replaced
-         << ",\"frames_filtered\":" << s.frames << "}";
+         << ",\"frames_filtered\":" << s.frames
+         << ",\"filter_reference_rows\":" << (s.filter_reference_rows ? "true" : "false")
+         << ",\"zero_flagged\":" << (s.zero_flagged ? "true" : "false") << "}";
     return json.str();
   }
 
@@ -2242,6 +2294,7 @@ class FrameAssembler {
       if (slot->gpu_reduced) { cudaFree(slot->gpu_reduced); }
       if (slot->gpu_batch_mean) { cudaFree(slot->gpu_batch_mean); }
       if (slot->gpu_blr_baseline) { cudaFree(slot->gpu_blr_baseline); }
+      if (slot->gpu_bad_bits) { cudaFree(slot->gpu_bad_bits); }
       if (slot->ready) { cudaEventDestroy(slot->ready); }
     }
     if (h_pkt_ptrs_) { cudaFreeHost(h_pkt_ptrs_); }
@@ -3623,6 +3676,7 @@ int run_hdf5_replay(const YAML::Node& root) {
     if (slot->gpu_reduced) { cudaFree(slot->gpu_reduced); }
     if (slot->gpu_batch_mean) { cudaFree(slot->gpu_batch_mean); }
     if (slot->gpu_blr_baseline) { cudaFree(slot->gpu_blr_baseline); }
+    if (slot->gpu_bad_bits) { cudaFree(slot->gpu_bad_bits); }
     if (slot->ready) { cudaEventDestroy(slot->ready); }
   }
   if (stream) { cudaStreamDestroy(stream); }
