@@ -487,6 +487,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_busy = False
         self.board_busy_title = ""
         self.board_pending: tuple | None = None  # user job requested during a status refresh
+        self.dark_after_bringup = False  # Full bring-up was started with "Take dark afterwards"
+        self.dark_after_raw_restart = False  # Take dark asked for a raw-burst restart first
         self.board_status: dict[str, dict | None] = {}
         self.board_last_frame: dict[str, tuple[float, int]] = {}
         self.board_restarts_at_dark: dict[str, int] | None = None
@@ -1216,6 +1218,12 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         self.board_bringup_sync.setChecked(True)
         bringup_layout.addWidget(self.board_bringup_sync)
+        self.board_bringup_dark = QtWidgets.QCheckBox("Take dark afterwards (camera must be dark; asks to confirm)")
+        self.board_bringup_dark.setToolTip(
+            "After a successful bring-up (including alignment) the Take dark button is pressed for you, so one press "
+            "leaves the system ready. It still asks whether the camera is dark. Needs the receiver running."
+        )
+        bringup_layout.addWidget(self.board_bringup_dark)
         bringup_layout.addWidget(self.board_bringup_button)
         layout.addWidget(bringup)
 
@@ -1876,6 +1884,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 self, "Take dark", "A burst is armed or being written; wait or disarm it first."
             )
             return
+        if self._burst_is_float():
+            if not self.board_options:
+                QtWidgets.QMessageBox.warning(
+                    self, "Take dark",
+                    "The receiver's burst output is float (e.g. dark_subtracted), so a raw dark burst is refused. "
+                    "Restart the receiver with the burst Processing stage set to raw, then try again.",
+                )
+                return
+            answer = QtWidgets.QMessageBox.question(
+                self, "Take dark",
+                "The receiver's burst output is FLOAT, so the raw dark bursts would be refused.\n\n"
+                "Restart the receiver now with the burst stage set to raw (about 1 minute without data) and then take "
+                "the dark?",
+            )
+            if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+                self.dark_after_raw_restart = True
+                self._board_job("Restart receiver (raw bursts)", self._sync_receiver_tiles)
+            return
         answer = QtWidgets.QMessageBox.question(
             self,
             "Take dark",
@@ -2127,6 +2153,12 @@ class MainWindow(QtWidgets.QMainWindow):
             timeout=timeout,
         )
 
+    def _burst_is_float(self) -> bool:
+        """True when the receiver was started with a float burst stage: raw bursts (Align frames, Take dark) are then
+        refused until the receiver is restarted with the stage set to raw."""
+        burst = (getattr(self, "last_state", None) or {}).get("burst_writer") or {}
+        return bool(burst.get("output_float32"))
+
     def _boards(self) -> tuple[str, ...]:
         """The boards in use: both, or only the master when the slave HTG is unavailable."""
         return ("master",) if self.master_only else BOARDS
@@ -2240,6 +2272,15 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             if result["ok"]:
                 self.board_job_detail.setText("")
+        if result["title"] == "Full bring-up" and self.dark_after_bringup:
+            self.dark_after_bringup = False
+            if result["ok"]:
+                self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  taking the dark as requested")
+                QtCore.QTimer.singleShot(5000, self.take_dark)
+        if result["title"] == "Restart receiver (raw bursts)" and self.dark_after_raw_restart:
+            self.dark_after_raw_restart = False
+            if result["ok"]:
+                QtCore.QTimer.singleShot(5000, self.take_dark)
         if self.board_pending is not None:
             title, steps = self.board_pending
             self.board_pending = None
@@ -2585,7 +2626,8 @@ class MainWindow(QtWidgets.QMainWindow):
             f"{mask:#010x}, restart {'the master' if self.master_only else 'both boards'}, resync the frame link"
             + (" (auto mask: tiles that do not lock get disabled per board)" if self.board_bringup_auto.isChecked() else "")
             + (", sync the receiver's expected tiles (restarts the receiver)" if self.board_bringup_sync.isChecked() else "")
-            + (", align frames." if self.board_bringup_align.isChecked() else ".")
+            + (", align frames" if self.board_bringup_align.isChecked() else "")
+            + (", then take a dark (asks whether the camera is dark)." if self.board_bringup_dark.isChecked() else ".")
             + (
                 f"\n\nFIRST: POWER CYCLE {'THE MASTER (slave outlet is switched off and kept off)' if self.master_only else 'BOTH BOARDS'} (outlets off {power['off_seconds']:g} s, then wait for the FPGAs to load "
                 "from flash, up to "
@@ -2636,19 +2678,29 @@ class MainWindow(QtWidgets.QMainWindow):
             if auto_mask and any(masks[b] & ~mask & ALL_TILES for b in boards) and not sync:
                 log("note: the receiver still expects the old tile list; run 'Sync receiver tiles to FPGA masks'")
             self._restart_and_link(log)
-            if sync:
-                self._sync_receiver_tiles(log)
+            float_bursts = self._burst_is_float()
+            if float_bursts and not sync:
+                log("the receiver's burst output is float (needs a restart to give raw bursts): syncing the receiver now")
+            if sync or float_bursts:
+                self._sync_receiver_tiles(log)  # restarts with burst stage raw
             if not align:
                 return
-            if context is None:
+            ctx = context
+            if ctx is None and (sync or float_bursts):
+                time.sleep(3.0)  # the receiver was restarted: it is running now
+                ctx = self._align_context()
+            if ctx is None:
                 log("alignment skipped: no acquisition running (start it, then press Align frames)")
                 return
             time.sleep(3.0)
+            if sync or float_bursts:  # the burst settings to restore are those of the restarted receiver
+                ctx = self._align_context() or ctx
             log("aligning frames")
-            self._align_steps(log, context)
+            self._align_steps(log, ctx)
 
         align = self.board_bringup_align.isChecked()
         sync = self.board_bringup_sync.isChecked()
+        self.dark_after_bringup = self.board_bringup_dark.isChecked()
         auto_mask = self.board_bringup_auto.isChecked()
         context = self._align_context() if align else None
         instrument = (getattr(self, "last_state", None) or {}).get("instrument", {})
@@ -2802,14 +2854,31 @@ class MainWindow(QtWidgets.QMainWindow):
                 self, "Align frames", "Acquisition must be running with the burst writer allocated."
             )
             return
+        restart_first = self._burst_is_float()
         if not self._board_confirm(
             "Align frames",
-            "Measure the pattern row of every enabled link and align both boards to sample 0 "
-            "(fine deskew per link, coarse per board, slave frame-link resync), repeating until "
-            "aligned.\n\nData is interrupted briefly at every coarse step.",
+            ("The receiver's burst output is FLOAT, but alignment needs raw bursts. The receiver will first be "
+             "restarted with the burst stage set to raw (about 1 minute without data).\n\n" if restart_first else "")
+            + "Measure the pattern row of every enabled link and align "
+            + ("the master" if self.master_only else "both boards")
+            + " to sample 0 (fine deskew per link, coarse per board"
+            + ("" if self.master_only else ", slave frame-link resync")
+            + "), repeating until aligned.\n\nData is interrupted briefly at every coarse step.",
         ):
             return
-        self._board_job("Align frames", lambda log: self._align_steps(log, context))
+
+        def steps(log) -> None:
+            ctx = context
+            if restart_first:
+                log("burst output is float: restarting the receiver with raw bursts")
+                self._sync_receiver_tiles(log)
+                time.sleep(3.0)
+                ctx = self._align_context()
+                if ctx is None:
+                    raise RuntimeError("receiver not running after the restart")
+            self._align_steps(log, ctx)
+
+        self._board_job("Align frames", steps)
 
     def board_register(self, write: bool) -> None:
         board = self.board_reg_board.currentText()
