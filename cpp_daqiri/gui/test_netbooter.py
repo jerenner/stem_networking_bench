@@ -31,7 +31,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         cmd = urllib.parse.unquote(self.path.split("?", 1)[1])
         Mock.log.append(cmd)
         if cmd == "$A5":
-            body = "$A0," + "".join(Mock.state)
+            body = "$A0," + "".join(reversed(Mock.state))  # the real unit lists outlet 1 LAST
         else:
             _, n, v = cmd.split()
             if v == "1" and Mock.refuse_on > 0:
@@ -72,6 +72,10 @@ class Test(unittest.TestCase):
         self.assertEqual(sets, ["$A3 1 0", "$A3 2 0", "$A3 1 1", "$A3 2 1"])
         self.assertTrue(any("OFF" in l for l in lines) and any("power ON" in l for l in lines))
         self.assertFalse(any("secret" in l for l in lines))
+
+    def test_states_are_in_outlet_order(self):
+        Mock.state = ["0", "1"]  # outlet 1 off, outlet 2 on: the unit says '10'
+        self.assertEqual(netbooter.states("127.0.0.1", port=self.port), "01")
 
     def test_switch_off_only_touches_the_given_outlet(self):
         lines = []

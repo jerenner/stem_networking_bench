@@ -59,13 +59,16 @@ def call(host: str, command: str, timeout: float = 8.0, port: int = 80, credenti
 
 
 def states(host: str, **kw) -> str:
-    """One character per outlet, e.g. '11' = both on."""
+    """One character per outlet in OUTLET ORDER (index 0 = outlet 1), e.g. '01' = outlet 2 on, outlet 1 off.
+
+    The unit reports the outlets reversed (outlet 1 is the rightmost digit; confirmed on the real unit
+    2026-11-09: outlet 1 off + outlet 2 on read '10'), so the reply is reversed here."""
     raw = call(host, "$A5", **kw)
     head, _, tail = raw.partition(",")
     tail = tail.strip()
     if head != "$A0" or not tail or set(tail) - {"0", "1"}:
         raise NetBooterError(f"unexpected NetBooter status reply {raw!r}")
-    return tail
+    return tail[::-1]
 
 
 def _set(host: str, outlet: int, value: int, **kw) -> None:
