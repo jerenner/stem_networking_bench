@@ -2708,9 +2708,12 @@ class MainWindow(QtWidgets.QMainWindow):
         files = f"{archive}/raw/align_{tag}_rx*_raw.h5"
         run = self._board_ssh(
             o["host"],
-            f"cd {o['repo']} && f=$(ls {files} | head -1) && "
-            f"python3 scripts/align/find_pattern_rows.py --json --boards {','.join(self._boards())} \"$f\"; "
-            f"rc=$?; rm -f {files}; exit $rc",
+            # --boards master skips the empty slave half; the copy of the script on the RX host may predate that
+            # option, then it is run without it (the slave rows are ignored here anyway)
+            f"cd {o['repo']} && f=$(ls {files} | head -1) && e=/tmp/find_rows_err.$$ && "
+            f"{{ python3 scripts/align/find_pattern_rows.py --json --boards {','.join(self._boards())} \"$f\" 2>$e || "
+            f"{{ grep -q 'unrecognized arguments' $e && python3 scripts/align/find_pattern_rows.py --json \"$f\" || "
+            f"{{ cat $e >&2; false; }}; }}; }}; rc=$?; rm -f {files} $e; exit $rc",
             timeout=300,
         )
         lines = run.stdout.strip().splitlines()
