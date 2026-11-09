@@ -476,6 +476,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dark_result.connect(self.on_dark_result)
         # "FPGA boards": TLBBTC slow control over SSH to the host on each board's 1G cable.
         self.board_options = board_options or {}
+        # Master-only operation: the slave HTG is unavailable (set by the checkbox on the FPGA boards tab).
+        self.master_only = bool(self.board_options.get("master_only", False))
+        try:
+            saved = QtCore.QSettings("lbl-doeels", "stem_daq_gui").value("master_only")
+            if saved is not None:
+                self.master_only = self.master_only or str(saved).lower() in ("true", "1")
+        except Exception:  # settings store unavailable: the command-line / site default stands
+            pass
         self.board_busy = False
         self.board_busy_title = ""
         self.board_pending: tuple | None = None  # user job requested during a status refresh
@@ -1070,6 +1078,27 @@ class MainWindow(QtWidgets.QMainWindow):
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
 
+        use = QtWidgets.QGroupBox("Boards in use")
+        use_layout = QtWidgets.QVBoxLayout(use)
+        self.board_master_only = QtWidgets.QCheckBox("Master only (slave HTG unavailable)")
+        self.board_master_only.setToolTip(
+            "Skips the slave in every board step: status, bring-up, ADC lock check, frame-link sync, alignment, "
+            "register access, 100GE path check and power cycle (the slave's NetBooter outlet is switched OFF). "
+            "The receiver then expects only the master's tiles; the bottom half of the sensor stays empty."
+        )
+        self.board_master_only.setChecked(self.master_only)
+        self.board_master_only.toggled.connect(self.on_master_only_toggled)
+        use_layout.addWidget(self.board_master_only)
+        self.board_master_note = QtWidgets.QLabel(
+            "MASTER ONLY: the bottom half of the frame (slave tiles) is empty. Take a new dark after any change of "
+            "this setting and after the next Sync receiver tiles."
+        )
+        self.board_master_note.setWordWrap(True)
+        self.board_master_note.setObjectName("subtitle")
+        self.board_master_note.setVisible(self.master_only)
+        use_layout.addWidget(self.board_master_note)
+        layout.addWidget(use)
+
         status = QtWidgets.QGroupBox("Board status")
         status_layout = QtWidgets.QVBoxLayout(status)
         self.board_table = QtWidgets.QTableWidget(len(self.BOARD_ROWS), len(BOARDS))
@@ -1159,7 +1188,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_bringup_align.setToolTip("Needs a running acquisition (skipped with a log line otherwise).")
         self.board_bringup_align.setChecked(True)
         bringup_layout.addWidget(self.board_bringup_align)
-        self.board_bringup_power = QtWidgets.QCheckBox("Power cycle both boards first (NetBooter)")
+        self.board_bringup_power = QtWidgets.QCheckBox("Power cycle the boards first (NetBooter; master only: master outlet only)")
         power = self.board_options.get("power") if self.board_options else None
         if power:
             self.board_bringup_power.setToolTip(
@@ -2098,8 +2127,14 @@ class MainWindow(QtWidgets.QMainWindow):
             timeout=timeout,
         )
 
+    def _boards(self) -> tuple[str, ...]:
+        """The boards in use: both, or only the master when the slave HTG is unavailable."""
+        return ("master",) if self.master_only else BOARDS
+
     def _board_ops(self, board: str, *ops: str) -> list:
         """Run board_ctl.py ops on one board; raises RuntimeError with the board's error."""
+        if board not in self._boards():
+            raise RuntimeError(f"{board}: not in use (master-only mode); untick it on the FPGA boards tab first")
         host, ip = self.board_options[board]
         with open(BOARD_CTL_SCRIPT, encoding="utf-8") as f:
             script = f.read()
@@ -2170,7 +2205,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 ok = False
                 log(f"FAILED: {error}")
             status = {}
-            for board in BOARDS:
+            for board in self._boards():
                 try:
                     status[board] = self._board_ops(board, "status")[0]
                 except Exception as error:  # pragma: no cover - environment dependent
@@ -2214,14 +2249,36 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.board_auto.isChecked() and not self.board_busy:
             self.refresh_boards()
 
+    def on_master_only_toggled(self, checked: bool) -> None:
+        if self.board_busy and self.board_busy_title:
+            self.board_master_only.blockSignals(True)
+            self.board_master_only.setChecked(self.master_only)
+            self.board_master_only.blockSignals(False)
+            self.board_log.appendPlainText(
+                f"{time.strftime('%H:%M:%S')}  not changed: wait until '{self.board_busy_title}' has finished"
+            )
+            return
+        self.master_only = bool(checked)
+        try:
+            QtCore.QSettings("lbl-doeels", "stem_daq_gui").setValue("master_only", self.master_only)
+        except Exception:
+            pass
+        self.board_master_note.setVisible(self.master_only)
+        self.board_log.appendPlainText(
+            f"{time.strftime('%H:%M:%S')}  boards in use: {', '.join(self._boards())}"
+            + ("  (slave skipped everywhere; its outlet stays off; retake the dark and run Sync receiver tiles)" if checked else "")
+        )
+        self.board_status = {b: s for b, s in self.board_status.items() if b in self._boards()}
+        self.refresh_boards()
+
     def refresh_boards(self) -> None:
         self._board_job("", lambda log: None)
 
     def _board_restart_counts(self) -> dict[str, int] | None:
         status = self.board_status
-        if not all(status.get(board) for board in BOARDS):
+        if not all(status.get(board) for board in self._boards()):
             return None
-        return {board: status[board]["0x0426"] >> 16 for board in BOARDS}
+        return {board: status[board]["0x0426"] >> 16 for board in self._boards()}
 
     def _update_dark_warning(self) -> None:
         now = self._board_restart_counts()
@@ -2230,7 +2287,12 @@ class MainWindow(QtWidgets.QMainWindow):
             and now is not None
             and now != self.board_restarts_at_dark
         )
-        if restarted:
+        if restarted and set(now) != set(self.board_restarts_at_dark):
+            text = (
+                f"The boards in use changed since this dark was taken ({', '.join(self.board_restarts_at_dark)} -> "
+                f"{', '.join(now)}): take a new dark (the masked half is not zero in the old one)."
+            )
+        elif restarted:
             text = (
                 "FPGA boards restarted since this dark was taken (restart counter "
                 f"{self.board_restarts_at_dark} -> {now}): take a new dark."
@@ -2252,7 +2314,9 @@ class MainWindow(QtWidgets.QMainWindow):
             host, ip = self.board_options[board]
             values = {key: "-" for key, _ in self.BOARD_ROWS}
             bad: set[str] = set()
-            if regs is None:
+            if board not in self._boards():
+                values["cable"] = "NOT IN USE (master only)"
+            elif regs is None:
                 values["cable"] = f"NO REPLY ({ip} via {host})"
                 bad.add("cable")
                 self.board_last_frame.pop(board, None)
@@ -2334,11 +2398,11 @@ class MainWindow(QtWidgets.QMainWindow):
         return answer == QtWidgets.QMessageBox.StandardButton.Yes
 
     def _restart_and_link(self, log) -> None:
-        for board in BOARDS:
+        for board in self._boards():
             count = self._board_ops(board, "restart")[0]
             log(f"{board}: FIFO restart requested (restarts before: {count})")
         deadline = time.monotonic() + 15
-        while any(self._board_ops(b, "read:0x0426")[0] >> 8 & 1 for b in BOARDS):
+        while any(self._board_ops(b, "read:0x0426")[0] >> 8 & 1 for b in self._boards()):
             if time.monotonic() > deadline:
                 raise RuntimeError("restart still busy after 15 s")
             time.sleep(0.5)
@@ -2347,10 +2411,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._link_resync(log)
 
     def _link_resync(self, log) -> None:
-        self._board_ops("slave", "link:sync")
-        log("slave: loaded master frame number")
+        if "slave" in self._boards():
+            self._board_ops("slave", "link:sync")
+            log("slave: loaded master frame number")
         time.sleep(1.0)
-        for board in BOARDS:
+        for board in self._boards():
             self._board_ops(board, "link:clear")
         log("link counters cleared")
 
@@ -2367,7 +2432,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def board_link_clear(self) -> None:
         def steps(log) -> None:
-            for board in BOARDS:
+            for board in self._boards():
                 self._board_ops(board, "link:clear")
             log("link counters cleared")
 
@@ -2398,13 +2463,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if mask is None:
             return
         answer = QtWidgets.QMessageBox.question(
-            self, "Tile mask", f"Disable tiles {tile_list(mask)} ({mask:#010x}) on both boards?"
+            self, "Tile mask", f"Disable tiles {tile_list(mask)} ({mask:#010x}) on {' and '.join(self._boards())}?"
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
 
         def steps(log) -> None:
-            for board in BOARDS:
+            for board in self._boards():
                 value = self._board_ops(board, f"mask:{mask:#x}")[0]
                 log(f"{board}: mask {value:#010x}")
 
@@ -2413,7 +2478,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _sync_receiver_tiles(self, log) -> None:
         """Receiver expected_tile_ids := tiles not masked on the boards (runs in a job thread)."""
         tile_ids.sync_receiver_tiles(
-            lambda board: self._board_ops(board, "read:0x0420")[0], self._control_call, log
+            lambda board: self._board_ops(board, "read:0x0420")[0], self._control_call, log,
+            boards=self._boards(),
         )
 
     def board_sync_receiver(self) -> None:
@@ -2427,7 +2493,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._board_job("Sync receiver tiles", self._sync_receiver_tiles)
 
     def _ping_paths(self, log) -> None:
-        targets = " ".join(str(i) for i in range(16, 24))
+        # board data addresses .16-.19 = master, .20-.23 = slave (master-only: 8 paths per receiver host, not 16)
+        indices = range(16, 20) if self.master_only else range(16, 24)
+        targets = " ".join(str(i) for i in indices)
+        expected = 2 * len(indices)
         failed = []
         for host in self.board_options["receivers"]:
             run = self._board_ssh(
@@ -2440,10 +2509,10 @@ class MainWindow(QtWidgets.QMainWindow):
             lines = run.stdout.split("\n")
             failed += [f"{host} {line}" for line in lines if line.endswith("FAIL")]
             answered = sum(line.endswith(" ok") for line in lines)
-            log(f"{host}: {answered}/16 paths answer")
-            if answered < 16 and not any(line.endswith("FAIL") for line in lines):
+            log(f"{host}: {answered}/{expected} paths answer")
+            if answered < expected and not any(line.endswith("FAIL") for line in lines):
                 # no FAIL line but not all ok = the ssh/ping call itself produced nothing: never count that as a pass
-                failed.append(f"{host}: only {answered}/16 reported (ssh: {run.stderr.strip()[-120:] or 'no output'})")
+                failed.append(f"{host}: only {answered}/{expected} reported (ssh: {run.stderr.strip()[-120:] or 'no output'})")
         if failed:
             raise RuntimeError(
                 "paths not answering (boards still booting? retry in a minute): "
@@ -2451,20 +2520,32 @@ class MainWindow(QtWidgets.QMainWindow):
             )
 
     def _power_cycle_boards(self, log, power: dict) -> None:
-        """NetBooter off/on of both boards, then wait until both answer slow control (= loaded from flash)."""
-        netbooter.power_cycle(power["host"], power["outlets"], power["off_seconds"], log=log)
+        """NetBooter off/on of the boards in use, then wait until they answer slow control (= loaded from flash).
+
+        Master only: just the master's outlet is cycled and the slave's outlet is switched OFF and kept off."""
+        if self.master_only:
+            outlets = power.get("board_outlets", {})
+            if not outlets.get("master") or not outlets.get("slave"):
+                raise RuntimeError(
+                    "master-only power cycle needs power.netbooter.board_outlets {master: N, slave: M} in the site file "
+                    "(which NetBooter outlet feeds which board is not recorded); untick the power cycle, or add the mapping"
+                )
+            netbooter.switch_off(power["host"], [outlets["slave"]], log=log)
+            netbooter.power_cycle(power["host"], [outlets["master"]], power["off_seconds"], log=log)
+        else:
+            netbooter.power_cycle(power["host"], power["outlets"], power["off_seconds"], log=log)
         started = time.monotonic()
         # The FPGAs need a moment before they can answer at all; then require two consecutive good answers per board.
         time.sleep(15.0)
-        good = dict.fromkeys(BOARDS, 0)
+        good = dict.fromkeys(self._boards(), 0)
         last_error = ""
         while min(good.values()) < 2:
             if time.monotonic() - started > power["boot_wait_s"]:
                 raise RuntimeError(
                     f"boards did not answer slow control {power['boot_wait_s']:g} s after power on "
-                    f"(not answering: {', '.join(b for b in BOARDS if good[b] < 2)}; last error: {last_error[-160:]})"
+                    f"(not answering: {', '.join(b for b in self._boards() if good[b] < 2)}; last error: {last_error[-160:]})"
                 )
-            for board in BOARDS:
+            for board in self._boards():
                 try:
                     self._board_ops(board, "status")
                     good[board] += 1
@@ -2472,7 +2553,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     good[board] = 0
                     last_error = str(error)
             time.sleep(5.0)
-        log(f"both boards answer slow control {time.monotonic() - started:.0f} s after power on (FPGAs loaded from flash)")
+        log(f"{' and '.join(self._boards())} answer slow control {time.monotonic() - started:.0f} s after power on (FPGAs loaded from flash)")
         time.sleep(20.0)  # Arista ports come up and relearn the board MACs before the path ping
         # All 32 receiver/board paths must answer on two consecutive checks (progress counts are logged so the timeline is visible).
         deadline = time.monotonic() + power.get("paths_wait_s", 300.0)
@@ -2487,7 +2568,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     raise
                 log(f"paths not all up yet ({time.monotonic() - started:.0f} s after power on), retrying")
             time.sleep(10.0)
-        log(f"all 32 board data paths answer, {time.monotonic() - started:.0f} s after power on")
+        log(f"all {16 * len(self._boards())} board data paths answer, {time.monotonic() - started:.0f} s after power on")
 
     def board_full_bringup(self) -> None:
         mask = self._require_mask("Full bring-up")
@@ -2497,14 +2578,16 @@ class MainWindow(QtWidgets.QMainWindow):
         power_cycle = bool(power) and self.board_bringup_power.isChecked()
         if not self._board_confirm(
             "Full bring-up",
-            "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, ADC resync "
+            ("MASTER ONLY: the slave HTG is skipped (no slow control, no ping, no frame-link sync); the bottom half "
+             "of the sensor will be empty.\n\n" if self.master_only else "")
+            + "Run the post-power-cycle bring-up?\n\nPing all paths, mask all tiles, ADC resync "
             "(instrument service if available, else resync_once on the DAQ server), mask "
-            f"{mask:#010x}, restart both boards, resync the frame link"
+            f"{mask:#010x}, restart {'the master' if self.master_only else 'both boards'}, resync the frame link"
             + (" (auto mask: tiles that do not lock get disabled per board)" if self.board_bringup_auto.isChecked() else "")
             + (", sync the receiver's expected tiles (restarts the receiver)" if self.board_bringup_sync.isChecked() else "")
             + (", align frames." if self.board_bringup_align.isChecked() else ".")
             + (
-                f"\n\nFIRST: POWER CYCLE BOTH BOARDS (outlets off {power['off_seconds']:g} s, then wait for the FPGAs to load "
+                f"\n\nFIRST: POWER CYCLE {'THE MASTER (slave outlet is switched off and kept off)' if self.master_only else 'BOTH BOARDS'} (outlets off {power['off_seconds']:g} s, then wait for the FPGAs to load "
                 "from flash, up to "
                 f"{power['boot_wait_s']:g} s). The data stream stops and JTAG-loaded firmware is lost."
                 if power_cycle
@@ -2514,11 +2597,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         def steps(log) -> None:
-            masks = {b: mask for b in BOARDS}
+            boards = self._boards()
+            masks = {b: mask for b in boards}
+            if self.master_only:
+                log("MASTER ONLY: the slave is not touched; the bottom half of the frame stays empty")
             if power_cycle:
                 self._power_cycle_boards(log, power)
             self._ping_paths(log)
-            for board in BOARDS:
+            for board in boards:
                 self._board_ops(board, f"mask:{ALL_TILES:#x}")
             log("all tiles masked")
             if not service_resync:
@@ -2531,23 +2617,23 @@ class MainWindow(QtWidgets.QMainWindow):
                 else:
                     log(f"DAQ server: resync_once 30 (try {attempt}, ~45 s)")
                     self._daq_server("resync_once 30", 45)
-                rx_valid = {b: self._board_ops(b, "read:0x0421")[0] for b in BOARDS}
-                unlocked = {b: ~rx_valid[b] & ~mask & ALL_TILES for b in BOARDS}
+                rx_valid = {b: self._board_ops(b, "read:0x0421")[0] for b in boards}
+                unlocked = {b: ~rx_valid[b] & ~mask & ALL_TILES for b in boards}
                 if not any(unlocked.values()):
-                    log("all enabled tiles locked on both boards")
+                    log(f"all enabled tiles locked on {' and '.join(boards)}")
                     break
                 log("not locked: " + ", ".join(f"{b} {tile_list(v)}" for b, v in unlocked.items() if v))
             else:
                 if not auto_mask:
                     raise RuntimeError("enabled tiles still not locked after 3 resyncs (mask left at all tiles)")
                 masks.update(tile_ids.discover_masks(mask, rx_valid))
-                for board in BOARDS:
+                for board in boards:
                     extra = masks[board] & ~mask & ALL_TILES
                     log(f"{board}: auto-masked tiles {tile_list(extra)} (no JESD lock after 3 resyncs)")
-            for board in BOARDS:
+            for board in boards:
                 self._board_ops(board, f"mask:{masks[board]:#x}")
-            log("mask applied: " + ", ".join(f"{b} {masks[b]:#010x}" for b in BOARDS))
-            if auto_mask and any(masks[b] & ~mask & ALL_TILES for b in BOARDS) and not sync:
+            log("mask applied: " + ", ".join(f"{b} {masks[b]:#010x}" for b in boards))
+            if auto_mask and any(masks[b] & ~mask & ALL_TILES for b in boards) and not sync:
                 log("note: the receiver still expects the old tile list; run 'Sync receiver tiles to FPGA masks'")
             self._restart_and_link(log)
             if sync:
@@ -2617,7 +2703,8 @@ class MainWindow(QtWidgets.QMainWindow):
         run = self._board_ssh(
             o["host"],
             f"cd {o['repo']} && f=$(ls {files} | head -1) && "
-            f"python3 scripts/align/find_pattern_rows.py --json \"$f\"; rc=$?; rm -f {files}; exit $rc",
+            f"python3 scripts/align/find_pattern_rows.py --json --boards {','.join(self._boards())} \"$f\"; "
+            f"rc=$?; rm -f {files}; exit $rc",
             timeout=300,
         )
         lines = run.stdout.strip().splitlines()
@@ -2643,11 +2730,11 @@ class MainWindow(QtWidgets.QMainWindow):
         saved_burst, receivers, stamp = context
         for attempt in range(1, 5):
             deskew_now = {
-                b: self._board_ops(b, *[f"read:{0x0400 + i:#06x}" for i in range(30)]) for b in BOARDS
+                b: self._board_ops(b, *[f"read:{0x0400 + i:#06x}" for i in range(30)]) for b in self._boards()
             }
-            masks = {b: self._board_ops(b, "read:0x0420")[0] for b in BOARDS}
+            masks = {b: self._board_ops(b, "read:0x0420")[0] for b in self._boards()}
             rows = self._align_measure(log, f"{stamp}_{attempt}", saved_burst, receivers)
-            plans = {b: plan_alignment(rows[b], deskew_now[b], masks[b]) for b in BOARDS}
+            plans = {b: plan_alignment(rows[b], deskew_now[b], masks[b]) for b in self._boards()}
             for b, plan in plans.items():
                 if plan["problems"]:
                     raise RuntimeError(f"{b}: " + "; ".join(plan["problems"]))
@@ -2717,7 +2804,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def board_register(self, write: bool) -> None:
         board = self.board_reg_board.currentText()
-        boards = list(BOARDS) if board == "both" else [board]
+        boards = list(self._boards()) if board == "both" else [board]
+        if board not in ("both",) and board not in self._boards():
+            self.board_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {board} is not in use (master-only mode)")
+            return
         try:
             addr = int(self.board_reg_addr.text().strip(), 0)
             value = int(self.board_reg_value.text().strip(), 0) if write else None
@@ -3291,6 +3381,11 @@ def parse_args() -> argparse.Namespace:
         help="hide the NetBooter power-cycle option of Full bring-up even if the site file has power.netbooter",
     )
     parser.add_argument(
+        "--master-only", action="store_true", default="slave" not in site.boards_in_use,
+        help="slave HTG unavailable: start with the 'Master only' box ticked (default from the site file's "
+        "boards_in_use; the box is remembered between runs)",
+    )
+    parser.add_argument(
         "--no-board-control", action="store_true", help="disable the FPGA boards tab"
     )
     args = parser.parse_args()
@@ -3326,6 +3421,7 @@ def main() -> None:
             "daq_server": args.daq_server_host,
             "receivers": args.receivers,
             "power": args.power,
+            "master_only": args.master_only,
         },
     )
     window.show()

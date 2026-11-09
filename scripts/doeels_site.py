@@ -50,6 +50,10 @@ class Site:
         self.board_data_ips = data.get("board_data_ips", [])
         if not all(_IPV4.fullmatch(ip) for ip in self.board_data_ips):
             raise ValueError("board_data_ips must be IPv4 addresses")
+        self.boards_in_use = tuple(data.get("boards_in_use", BOARDS))
+        if "master" not in self.boards_in_use or not set(self.boards_in_use) <= set(BOARDS):
+            raise ValueError("boards_in_use must be a list of master and/or slave and must contain master "
+                             "(a slave without the master frame link is untested)")
 
     # ---- derived values --------------------------------------------------------------------------
 
@@ -84,7 +88,15 @@ class Site:
         outlets = [int(o) for o in nb.get("outlets", [1, 2])]
         return {"host": nb["host"], "outlets": outlets, "off_seconds": float(nb.get("off_seconds", 10)),
                 "boot_wait_s": float(nb.get("boot_wait_s", 90)), "paths_wait_s": float(nb.get("paths_wait_s", 300)),
-                "default_on": bool(nb.get("default_on", False))}
+                "default_on": bool(nb.get("default_on", False)),
+                # outlet of each board, e.g. {"master": 1, "slave": 2}; needed to power only the master
+                "board_outlets": {k: int(v) for k, v in (nb.get("board_outlets") or {}).items()}}
+
+    def data_ips(self, boards=BOARDS) -> list[str]:
+        """board_data_ips of the given boards: the first half belongs to the master, the second to the slave."""
+        half = len(self.board_data_ips) // 2
+        ips = {"master": self.board_data_ips[:half], "slave": self.board_data_ips[half:]}
+        return [ip for board in BOARDS if board in boards for ip in ips[board]]
 
     def daq_server_host(self) -> str | None:
         return (self.data.get("daq_server") or {}).get("host")

@@ -83,6 +83,23 @@ def _wait_states(host: str, want: str, seconds: float, **kw) -> str:
         time.sleep(0.5)
 
 
+def switch_off(host: str, outlets: list[int], log=print, **kw) -> None:
+    """Make sure `outlets` are off (no-op for outlets that already are) and verify."""
+    current = states(host, **kw)
+    if any(o < 1 or o > len(current) for o in outlets):
+        raise NetBooterError(f"outlets {outlets} do not fit the unit's {len(current)} outlets")
+    want = "".join("0" if (i + 1) in outlets else c for i, c in enumerate(current))
+    if current == want:
+        log(f"NetBooter: outlets {outlets} already off (state {current})")
+        return
+    for outlet in outlets:
+        _set(host, outlet, 0, **kw)
+    now = _wait_states(host, want, 5, **kw)
+    if now != want:
+        raise NetBooterError(f"outlets {outlets} did not switch off (state {now!r}, expected {want!r})")
+    log(f"NetBooter: outlets {outlets} switched off (state {now})")
+
+
 def power_cycle(host: str, outlets: list[int], off_seconds: float = 10.0, log=print, **kw) -> None:
     """All `outlets` off together, wait off_seconds, all on together; verifies the state after each step.
 

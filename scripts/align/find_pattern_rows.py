@@ -222,6 +222,8 @@ def main() -> None:
     ap.add_argument("--deskew", action="store_true", help="pattern-row signature per link + proposed fine deskew")
     ap.add_argument("--deskew-now", help="current deskew as JSON {\"master\": [30 values], \"slave\": [30 values]}")
     ap.add_argument("--min-confidence", type=float, default=1.5)
+    ap.add_argument("--boards", default="master,slave",
+                    help="boards to measure with --json (master-only operation: --boards master)")
     ap.add_argument("--json", action="store_true",
                     help="print one JSON line with the per-link measurement (for the GUI alignment)")
     o = ap.parse_args()
@@ -243,7 +245,7 @@ def main() -> None:
         boards = {board: [{"link": link, "pos": off, "period": 2048 if link < 6 else 8192, "sign": sign,
                            "conf": round(conf, 3), "edge": edge}
                           for link, off, sign, conf, edge in measure_links(frame, half)]
-                  for half, board in ((0, "master"), (1, "slave"))}
+                  for half, board in ((0, "master"), (1, "slave")) if board in o.boards.split(",")}
         print(json.dumps({"ok": True, "burst": o.burst, "first_frame": first, "frames": len(sel),
                           "coverage": round(float(cov.max()), 4), "boards": boards}))
         return

@@ -30,9 +30,11 @@ SITE = None  # set in main() (or by an importing script via use_site)
 LOG = ""
 
 
-def use_site(path=None):
-    global SITE, LOG
+def use_site(path=None, master_only=False):
+    """Load the site; BOARDS becomes the boards in use (site 'boards_in_use', or master only)."""
+    global SITE, LOG, BOARDS
     SITE = site_ops.doeels_site.load(path)
+    BOARDS = ("master",) if master_only else SITE.boards_in_use
     logs = os.path.expanduser(SITE.data.get("logs", {}).get("liveness_dir", "~/claude_work/liveness"))
     LOG = os.path.join(os.path.dirname(logs.rstrip("/")), "coarse_log.txt")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -84,8 +86,11 @@ def main():
     ap.add_argument("samples", nargs="?", type=int, help="samples to drop, 0-8191 (or use --rows)")
     ap.add_argument("--rows", type=int, help="CORE rows (x16 samples); negative = move back (8192 - 16*|rows|)")
     ap.add_argument("--site", help="site file (default $DOEELS_SITE or site/lbl_bench.json)")
+    ap.add_argument("--master-only", action="store_true", help="slave HTG not in use: skip it everywhere")
     o = ap.parse_args()
-    use_site(o.site)
+    use_site(o.site, o.master_only)
+    if o.board in ("slave", "both") and "slave" not in BOARDS:
+        ap.error("the slave is not in use (master only)")
     if o.board == "status":
         show("status")
         return
@@ -97,7 +102,7 @@ def main():
     if n % 16:
         print(f"note: {n} is not a multiple of 16: CORE pixels also rotate within each 16-column channel group"
               + ("" if n % 4 == 0 else ", ZLP within each 4-column group"))
-    targets = ["master", "slave"] if o.board == "both" else [o.board]
+    targets = list(BOARDS) if o.board == "both" else [o.board]
     show("before")
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     for board in targets:
@@ -110,11 +115,12 @@ def main():
         ops("master", "link:on")
         print("   master: frame link tx was off -> on")
     time.sleep(0.5)
-    ops("slave", "link:sync")
+    if "slave" in BOARDS:
+        ops("slave", "link:sync")
     time.sleep(1.0)
     for board in BOARDS:
         ops(board, "link:clear")
-    print("   slave reloaded the master frame number; link counters cleared")
+    print("   " + ("slave reloaded the master frame number; " if "slave" in BOARDS else "") + "link counters cleared")
     time.sleep(2.0)
     show("after (2 s)")
 

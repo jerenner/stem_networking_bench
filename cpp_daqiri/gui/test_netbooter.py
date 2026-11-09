@@ -73,6 +73,19 @@ class Test(unittest.TestCase):
         self.assertTrue(any("OFF" in l for l in lines) and any("power ON" in l for l in lines))
         self.assertFalse(any("secret" in l for l in lines))
 
+    def test_switch_off_only_touches_the_given_outlet(self):
+        lines = []
+        netbooter.switch_off("127.0.0.1", [2], log=lines.append, port=self.port)
+        self.assertEqual(Mock.state, ["1", "0"])
+        self.assertEqual([c for c in Mock.log if c.startswith("$A3")], ["$A3 2 0"])
+        netbooter.switch_off("127.0.0.1", [2], log=lines.append, port=self.port)  # already off: no second command
+        self.assertEqual([c for c in Mock.log if c.startswith("$A3")], ["$A3 2 0"])
+
+    def test_master_only_cycle_leaves_the_slave_outlet_alone(self):
+        netbooter.switch_off("127.0.0.1", [2], log=lambda t: None, port=self.port)
+        netbooter.power_cycle("127.0.0.1", [1], 0.1, log=lambda t: None, port=self.port)
+        self.assertEqual(Mock.state, ["1", "0"])
+
     def test_stuck_off_aborts_and_restores(self):
         Mock.stuck_off = True
         with self.assertRaises(netbooter.NetBooterError) as ctx:

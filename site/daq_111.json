@@ -72,14 +72,15 @@
     }
   },
   "power": {
-    "_comment": "NetBooter NP-02(B) AC switch (192.168.111.231): both HTG boards, switched together. Login stored encrypted on the GUI PC by netbooter_setup.bat, never in this file.",
+    "_comment": "NetBooter NP-02(B) AC switch (192.168.111.231): both HTG boards, switched together (master outlet 2, slave outlet 1; master-only mode cycles only outlet 2 and keeps outlet 1 off). Login stored encrypted on the GUI PC by netbooter_setup.bat, never in this file.",
     "netbooter": {
       "host": "192.168.111.231",
       "outlets": [1, 2],
       "off_seconds": 10,
       "boot_wait_s": 90,
       "paths_wait_s": 300,
-      "default_on": false
+      "default_on": false,
+      "board_outlets": {"master": 2, "slave": 1}
     }
   },
   "daq_server": {

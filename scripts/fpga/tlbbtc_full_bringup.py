@@ -2,6 +2,7 @@
 """Post-power-cycle bring-up of both HTG-940 boards (any host of the site); the GUI "Full bring-up" without alignment.
 
 usage: tlbbtc_full_bringup.py [--mask 0x03f00000] [--wait 240] [--site site.json]
+  (--master-only or site "boards_in_use": ["master"]: every step below skips the slave)
   1. wait until every receiver-port -> board-port path answers ping (boards ARP-learn the receivers before any data)
   2. mask all tiles on both boards
   3. ADC resync, up to 3 tries until every enabled tile has rx_valid on both boards:
@@ -19,7 +20,7 @@ import time
 
 import site_ops
 import tlbbtc_coarse
-from tlbbtc_coarse import BOARDS, ops, show
+from tlbbtc_coarse import ops, show
 
 ALL = 0x3FFFFFFF
 
@@ -28,9 +29,9 @@ def log(text):
     print(time.strftime("%H:%M:%S"), text, flush=True)
 
 
-def ping_paths(site):
+def ping_paths(site, boards):
     fails = []
-    targets = " ".join(site.board_data_ips)
+    targets = " ".join(site.data_ips(boards))
     for key, receiver in site.receivers.items():
         command = (f"for d in {' '.join(receiver['ports'])}; do s=$(ip -4 -o addr show $d | grep -o '192.168.3.[0-9]*' "
                    f"| head -1); for t in {targets}; do (ping -c3 -i0.2 -W1 -I $s $t >/dev/null 2>&1 && echo ok "
@@ -81,13 +82,19 @@ def main():
     ap.add_argument("--mask", default="0x03f00000")
     ap.add_argument("--wait", type=int, default=240, help="seconds to wait for all ping paths")
     ap.add_argument("--site", help="site file (default $DOEELS_SITE or site/lbl_bench.json)")
+    ap.add_argument("--master-only", action="store_true",
+                    help="slave HTG not in use (also: site file boards_in_use): no slave slow control, ping, "
+                    "lock check or frame-link sync; the bottom half of the sensor stays empty")
     o = ap.parse_args()
-    site = tlbbtc_coarse.use_site(o.site)
+    site = tlbbtc_coarse.use_site(o.site, o.master_only)
+    BOARDS = tlbbtc_coarse.BOARDS
+    if len(BOARDS) < 2:
+        log("MASTER ONLY: slave not touched, bottom half of the frame will be empty; retake the dark")
     mask = int(o.mask, 0) & ALL
 
     deadline = time.monotonic() + o.wait
     while True:
-        fails = ping_paths(site)
+        fails = ping_paths(site, BOARDS)
         if not fails:
             log("1. all ping paths answer")
             break
@@ -125,11 +132,13 @@ def main():
         time.sleep(0.5)
     ops("master", "link:on")
     time.sleep(0.5)
-    ops("slave", "link:sync")
+    if "slave" in BOARDS:
+        ops("slave", "link:sync")
     time.sleep(1.0)
     for board in BOARDS:
         ops(board, "link:clear")
-    log("5. both boards restarted, master link on, slave synced, counters cleared")
+    log("5. " + ("both boards restarted, master link on, slave synced" if "slave" in BOARDS
+                 else "master restarted, link on (slave not in use)") + ", counters cleared")
     with open(tlbbtc_coarse.LOG, "a") as f:
         for board in BOARDS:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {board} RESET bring-up\n")

@@ -76,6 +76,7 @@ def sync_receiver_tiles(
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
     timeout: float = 90.0,
+    boards: tuple[str, ...] = ("master", "slave"),
 ) -> list[int]:
     """Read both boards' masks, stage the matching expected_tile_ids on the receiver and restart it.
 
@@ -84,9 +85,11 @@ def sync_receiver_tiles(
     the staged config lives in the running receiver. Raises RuntimeError on any rejection and then
     discards what it staged. Returns the IDs now expected.
     """
-    masks = {board: read_mask(board) & ALL_TILES for board in ("master", "slave")}
+    # a board that is not in use sends nothing: all its tiles count as masked
+    masks = {board: (read_mask(board) & ALL_TILES) if board in boards else ALL_TILES for board in ("master", "slave")}
     ids = expected_tile_ids(masks["master"], masks["slave"])
-    log(f"FPGA masks: master {masks['master']:#010x}, slave {masks['slave']:#010x} -> {len(ids)} tiles")
+    log(f"FPGA masks: master {masks['master']:#010x}, slave {masks['slave']:#010x}"
+        + ("" if len(boards) == 2 else f" (only {', '.join(boards)} in use)") + f" -> {len(ids)} tiles")
     if not ids:
         raise RuntimeError("every tile is masked on both boards: nothing for the receiver to expect")
     state = control_call({"command": "get_state"})

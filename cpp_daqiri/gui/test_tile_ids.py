@@ -160,6 +160,21 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("discard_restart", order)
         self.assertTrue(any("retake the dark" in line for line in lines))
 
+    def test_master_only_expects_only_master_tiles_and_never_reads_the_slave(self) -> None:
+        receiver, clock, lines, read = FakeReceiver(), FakeClock(), [], []
+
+        def read_mask(board):
+            read.append(board)
+            return 0x03F00000
+
+        ids = tile_ids.sync_receiver_tiles(
+            read_mask, receiver, lines.append, sleep=clock.sleep, now=clock.now, boards=("master",)
+        )
+        self.assertEqual(read, ["master"])
+        self.assertEqual(ids, list(range(0, 20)) + list(range(26, 30)))
+        self.assertTrue(all(i < 128 for i in ids))
+        self.assertTrue(any("only master in use" in line for line in lines))
+
     def test_not_running_changes_nothing(self) -> None:
         receiver = FakeReceiver(running=False)
         ids, lines = self.run_sync(receiver)
