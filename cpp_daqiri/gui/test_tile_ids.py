@@ -154,7 +154,8 @@ class SyncTest(unittest.TestCase):
         ids, lines = self.run_sync(receiver)
         self.assertEqual(len(ids), 48)
         stage = next(r for r in receiver.requests if r["command"] == "stage_restart")
-        self.assertEqual(stage["updates"], {"stem_rx": {"expected_tile_ids": ids}})
+        self.assertEqual(stage["updates"], {"stem_rx": {"expected_tile_ids": ids},
+                                            "burst_writer": {"processing_stage": "raw"}})
         order = receiver.commands()
         self.assertLess(order.index("stage_restart"), order.index("restart"))
         self.assertNotIn("discard_restart", order)

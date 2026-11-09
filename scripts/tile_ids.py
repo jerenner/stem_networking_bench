@@ -77,6 +77,7 @@ def sync_receiver_tiles(
     now: Callable[[], float] = time.monotonic,
     timeout: float = 90.0,
     boards: tuple[str, ...] = ("master", "slave"),
+    burst_stage: str | None = "raw",
 ) -> list[int]:
     """Read both boards' masks, stage the matching expected_tile_ids on the receiver and restart it.
 
@@ -98,10 +99,16 @@ def sync_receiver_tiles(
     if not state.get("acquisition", {}).get("running"):
         log("acquisition is not running: receiver NOT updated (start acquisition, then sync the receiver tiles)")
         return []
-    staged = control_call({"command": "stage_restart", "updates": {"stem_rx": {"expected_tile_ids": ids}}})
+    updates = {"stem_rx": {"expected_tile_ids": ids}}
+    if burst_stage:
+        # The burst output type (raw integer vs float32) is fixed at receiver start and Align frames / Take dark need
+        # integer bursts: never restart into a float burst stage by accident.
+        updates["burst_writer"] = {"processing_stage": burst_stage}
+    staged = control_call({"command": "stage_restart", "updates": updates})
     if not staged.get("ok"):
         raise RuntimeError(f"receiver rejected the tile list: {staged.get('error')}")
-    log(f"staged expected_tile_ids ({len(ids)} tiles, {len(ids) * FPGA_TILES_PER_LINK} packets/frame); restarting receiver")
+    log(f"staged expected_tile_ids ({len(ids)} tiles, {len(ids) * FPGA_TILES_PER_LINK} packets/frame)"
+        + (f" and burst stage {burst_stage}" if burst_stage else "") + "; restarting receiver")
     try:
         restarted = control_call({"command": "restart"})
         if not restarted.get("ok"):
