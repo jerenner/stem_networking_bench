@@ -2677,7 +2677,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if writer.get("armed") or writer.get("busy"):
             raise RuntimeError("a burst is armed or being written; wait or disarm it first")
         baseline = int(writer["stats"]["captures_written"])
-        self._control_call({"command": "set_runtime", "burst_writer": {
+        armed = self._control_call({"command": "set_runtime", "burst_writer": {
             "action": "arm",
             "processing_stage": "raw",
             "filepath_template": f"{container}/raw/align_{tag}_rx{{receiver}}_{{capture}}_{{stage}}.h5",
@@ -2686,6 +2686,12 @@ class MainWindow(QtWidgets.QMainWindow):
             "rearm_after_write": False,
             "strict_complete": False,
         }})
+        if not armed.get("ok"):
+            reason = str(armed.get("error", "no reason given"))
+            if "requires restart" in reason:
+                reason += (" -- the receiver was started with a float burst stage (e.g. dark_subtracted); restart it "
+                           "with the burst Processing stage set to raw (Restart tab) before aligning or taking a dark")
+            raise RuntimeError(f"the receiver refused the raw burst: {reason}")
         try:
             deadline = time.monotonic() + 90
             while True:
