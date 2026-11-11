@@ -112,6 +112,21 @@ def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
 COLUMN_MAPS = _load_column_maps()
 
 
+def _default_column_map(maps: dict | None = None) -> str:
+    """Map selected at start: 'default_map' of sensor_column_map.json, else '10c' (build10c), else the first map; "" if none."""
+    maps = COLUMN_MAPS if maps is None else maps
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensor_column_map.json")
+    try:
+        with open(path) as handle:
+            wanted = json.load(handle).get("default_map", "")
+    except (OSError, ValueError, AttributeError):
+        wanted = ""
+    for name in (wanted, "10c"):
+        if name in maps:
+            return name
+    return sorted(maps)[0] if maps else ""
+
+
 def _signed(value: int, period: int) -> int:
     value %= period
     return value - period if value > period // 2 else value
@@ -628,15 +643,16 @@ class MainWindow(QtWidgets.QMainWindow):
         tools.addWidget(self.auto_levels)
         tools.addWidget(QtWidgets.QLabel("Column map"))
         self.column_map = combo(["Off"] + sorted(COLUMN_MAPS, reverse=True))
-        if "10c" in COLUMN_MAPS:  # default for build10c
-            self.column_map.setCurrentText("10c")
+        if _default_column_map():  # 'default_map' of sensor_column_map.json (10c-site1-H5), fallback 10c
+            self.column_map.setCurrentText(_default_column_map())
         self.column_map.setMinimumWidth(220)  # wider selector and pull-down list
         self.column_map.view().setMinimumWidth(220)
         self.column_map.setMinimumContentsLength(14)
         self.column_map.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.column_map.setToolTip(
             "Display only: reorder the CORE columns by JESD lane (64 columns) as measured from a "
-            "light line (sensor_column_map.json). '10c' is the map for firmware build10c. "
+            "light line (sensor_column_map.json). The start-up default is 'default_map' of that file (10c-site1-H5: build10c "
+            "with the installation-site fibre patch, from the ZLP scans of 2026-11); '10c' is the plain build10c map. "
             "Files and dark subtraction are unchanged."
         )
         self.column_map.currentIndexChanged.connect(self.refresh_view)
