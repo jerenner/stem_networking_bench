@@ -27,6 +27,10 @@ base.apply_column_map = apply_column_map_top_half   # every display path looks t
 class DemoImageView(base.DetectorImageView):
     """Demo viewer: opens on the whole image (rows x columns) and cannot be zoomed/panned beyond the image's full size."""
 
+    def __init__(self):
+        super().__init__()
+        self._limit_view((480, 3264))   # limits + full-image view already before the first image arrives (no data yet)
+
     def _limit_view(self, shape):
         if shape == self.limited_shape:
             return
