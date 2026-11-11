@@ -10,7 +10,8 @@ Receiver-frame maps: `site/maps/sensor_column_map_<name>_receiver.json` (3840 co
 | 10c-site1-H1b | H1 + 16-column flips in six 64-column units | |
 | 10c-site1-H2 | **superseded** (cut a 128-column link) | do not use |
 | 10c-site1-H3 | H1b + row flip of block 0 (2752-3007) = 180-degree rotation | row-flip links 448, 1216, 1984, 2752 |
-| **10c-site1-H4** | H3 + individual flips of the eight 16-column groups of the link 1344-1471 | **latest**; from the ZLP scans of 2026-11-09/10 |
+| 10c-site1-H4 | H3 + individual flips of the eight 16-column groups of the link 1344-1471 | from the ZLP scans of 2026-11-09/10 |
+| **10c-site1-H5** | H4 + corrected ZLP block (display 0-15 reversed, 4-column pieces of 64-95 reversed; same for the 4 passes) | **latest**; intense-ZLP scan of 2026-11-11, rms 1.8 columns vs the energy line |
 
 All provisional: columns the scans never crossed are unverified. Reports: `docs/reports/REPORT_zlp_sweep_map_20261109.pdf`.
 
