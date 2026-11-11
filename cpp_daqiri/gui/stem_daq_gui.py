@@ -2742,8 +2742,19 @@ class MainWindow(QtWidgets.QMainWindow):
         o = self.dark_options
         archive, container = o["archive_dir"].rstrip("/"), o["container_dir"].rstrip("/")
         writer = self._control_call({"command": "get_state"})["burst_writer"]
+        # A freshly restarted receiver may still be finishing/holding a burst: wait for it, then disarm a leftover.
+        for attempt in range(25):
+            if not (writer.get("armed") or writer.get("busy")):
+                break
+            if attempt == 15:
+                log("burst writer still armed/busy after 30 s: disarming the leftover burst")
+                self._control_call({"command": "set_runtime", "burst_writer": {"action": "abort"}})
+            elif attempt == 0:
+                log("burst writer is armed or busy: waiting for it to finish")
+            time.sleep(2)
+            writer = self._control_call({"command": "get_state"})["burst_writer"]
         if writer.get("armed") or writer.get("busy"):
-            raise RuntimeError("a burst is armed or being written; wait or disarm it first")
+            raise RuntimeError("a burst is still armed or being written after waiting and abort; disarm it by hand")
         baseline = int(writer["stats"]["captures_written"])
         armed = self._control_call({"command": "set_runtime", "burst_writer": {
             "action": "arm",
