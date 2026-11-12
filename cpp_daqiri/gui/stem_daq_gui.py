@@ -111,6 +111,10 @@ def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
 
 COLUMN_MAPS = _load_column_maps()
 
+# Control endpoints of further receiver hosts (e.g. igx-daq next to igx-daq2): burst arms are coordinated so that a capture
+# has the same {capture} number on every host. Empty = single host (set by main() from --aux-control-endpoint / the site file).
+AUX_CONTROL_ENDPOINTS: list[str] = []
+
 
 def _default_column_map(maps: dict | None = None) -> str:
     """Map selected at start: 'default_map' of sensor_column_map.json, else '10c' (build10c), else the first map; "" if none."""
@@ -1491,7 +1495,44 @@ class MainWindow(QtWidgets.QMainWindow):
         "stop_acquisition": "STOP",
     }
 
+    def _note(self, text: str) -> None:
+        """Status-bar message from the GUI thread; from worker threads (Align) only stderr/log (Qt is not thread safe)."""
+        if threading.current_thread() is threading.main_thread():
+            self.statusBar().showMessage(text, 8000)
+        else:
+            print(text, file=sys.stderr, flush=True)
+
+    def _coordinate_arm(self, request: dict) -> dict:
+        """Burst arm on several receiver hosts: give every host the same first {capture} number.
+
+        base = max(next_capture_number of this host, of every aux host); the arm is sent to the aux hosts here (best
+        effort, failures only warn) and the returned request (with capture_index_base) goes to the main host as usual.
+        A host never goes below its own counter, so numbers only ever increase. Single host: request unchanged.
+        """
+        burst = request.get("burst_writer") if request.get("command") == "set_runtime" else None
+        if not burst or burst.get("action") != "arm" or not AUX_CONTROL_ENDPOINTS:
+            return request
+        base = int((getattr(self, "last_state", None) or {}).get("burst_writer", {}).get("next_capture_number", 0) or 0)
+        reachable = []
+        for endpoint in AUX_CONTROL_ENDPOINTS:
+            try:
+                state = self._control_call({"command": "get_state"}, 1500, endpoint)
+                base = max(base, int(state.get("burst_writer", {}).get("next_capture_number", 0) or 0))
+                reachable.append(endpoint)
+            except Exception as error:  # noqa: BLE001 - an aux host that is down must not block the main host
+                self._note(f"burst numbering: aux host {endpoint} not reachable ({error})")
+        coordinated = {**request, "burst_writer": {**burst, "capture_index_base": base}}
+        for endpoint in reachable:
+            try:
+                reply = self._control_call(coordinated, 5000, endpoint)
+                if not reply.get("ok", True):
+                    raise RuntimeError(reply.get("error", "refused"))
+            except Exception as error:  # noqa: BLE001
+                self._note(f"burst arm on aux host {endpoint} failed: {error}")
+        return coordinated
+
     def send_control(self, tag: str, request: dict) -> None:
+        request = self._coordinate_arm(request)
         verb = self.LIFECYCLE_VERBS.get(request.get("command", ""))
         if verb:
             self.lifecycle_request = (verb, time.monotonic())
@@ -2725,14 +2766,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ---- Frame alignment: burst -> find_pattern_rows.py --json on the RX host -> plan_alignment -> apply.
 
-    def _control_call(self, request: dict, timeout_ms: int = 5000) -> dict:
+    def _control_call(self, request: dict, timeout_ms: int = 5000, endpoint: str | None = None) -> dict:
         """One request on a private REQ socket (worker threads must not share the control worker's)."""
         socket = zmq.Context.instance().socket(zmq.REQ)
         socket.setsockopt(zmq.LINGER, 0)
         socket.setsockopt(zmq.RCVTIMEO, timeout_ms)
         socket.setsockopt(zmq.SNDTIMEO, timeout_ms)
         try:
-            socket.connect(self.control_endpoint)
+            socket.connect(endpoint or self.control_endpoint)
             socket.send_json(request)
             return socket.recv_json()
         finally:
@@ -2756,7 +2797,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if writer.get("armed") or writer.get("busy"):
             raise RuntimeError("a burst is still armed or being written after waiting and abort; disarm it by hand")
         baseline = int(writer["stats"]["captures_written"])
-        armed = self._control_call({"command": "set_runtime", "burst_writer": {
+        armed = self._control_call(self._coordinate_arm({"command": "set_runtime", "burst_writer": {
             "action": "arm",
             "processing_stage": "raw",
             "filepath_template": f"{container}/raw/align_{tag}_rx{{receiver}}_{{capture}}_{{stage}}.h5",
@@ -2764,7 +2805,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "capture_count": 1,
             "rearm_after_write": False,
             "strict_complete": False,
-        }})
+        }}))
         if not armed.get("ok"):
             reason = str(armed.get("error", "no reason given"))
             if "requires restart" in reason:
@@ -3493,6 +3534,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-board-control", action="store_true", help="disable the FPGA boards tab"
     )
+    parser.add_argument(
+        "--aux-control-endpoint", action="append", default=list(site.data.get("aux_control_endpoints", [])),
+        metavar="ENDPOINT",
+        help="control endpoint of another receiver host (e.g. tcp://192.168.111.11:5557, repeatable; site file key "
+        "aux_control_endpoints): burst arms are sent to it too with a common first {capture} number",
+    )
     args = parser.parse_args()
     args.receivers = [site.ssh(key) for key in site.receivers] or [site.ssh(key) for key in site.hosts]
     args.power = None if args.no_power_cycle else site.power()
@@ -3503,6 +3550,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    AUX_CONTROL_ENDPOINTS[:] = args.aux_control_endpoint
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("STEM DAQ Console")

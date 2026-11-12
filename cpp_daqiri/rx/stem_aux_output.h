@@ -83,6 +83,8 @@ struct BurstRuntimeState {
   bool output_float32 = false;
   SampleType output_type = SampleType::kUint16;
   uint32_t capacity_buckets = 0;
+  // Next free {capture} number of this process (a coordinator uses the max over hosts as arm base).
+  uint64_t next_capture_number = 0;
   BurstRuntimeConfig config;
 };
 
@@ -178,7 +180,8 @@ class BurstWriter {
   ProcessingStage stage() const;
   BurstRuntimeState runtime_state() const;
   void configure(const BurstRuntimeConfig& config);
-  void arm();
+  // capture_index_base: optional floor for the first {capture} number of this arm (never lowers the local counter).
+  void arm(uint64_t capture_index_base = 0);
   void disarm(bool abort_capture);
   std::optional<Reservation> reserve(const BatchMetadata& metadata);
   void submit_copy(const Reservation& reservation, const void* source,

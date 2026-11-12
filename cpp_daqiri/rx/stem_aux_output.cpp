@@ -610,6 +610,16 @@ struct BurstWriter::Impl {
                              [](const ReceiverState& receiver) {
                                return receiver.capturing || receiver.writing;
                              });
+    if (counter) {
+      // Folder scan (idle only, at most every 2 s: get_state is polled) keeps the reported number honest.
+      const auto now = std::chrono::steady_clock::now();
+      if (!state.busy && now - last_number_scan > std::chrono::seconds(2)) {
+        last_number_scan = now;
+        state.next_capture_number = counter->session_base(runtime.filepath_template);
+      } else {
+        state.next_capture_number = counter->next();
+      }
+    }
     return state;
   }
 
@@ -662,7 +672,7 @@ struct BurstWriter::Impl {
     start_session_numbering();
   }
 
-  void arm_runtime() {
+  void arm_runtime(uint64_t capture_index_base = 0) {
     if (!config.enabled) {
       throw std::runtime_error(
           "burst capability was not allocated; enable it and restart");
@@ -685,6 +695,7 @@ struct BurstWriter::Impl {
       }
     }
     start_session_numbering();
+    if (capture_index_base > session_base) { session_base = capture_index_base; }   // coordinator floor, never lowers
   }
 
   void disarm_runtime(bool abort_capture) {
@@ -723,6 +734,7 @@ struct BurstWriter::Impl {
   // Burst numbering: one monotonic, persisted sequence shared by all receivers of this process.
   std::unique_ptr<CaptureCounter> counter;
   uint64_t session_base = 0;
+  mutable std::chrono::steady_clock::time_point last_number_scan{};
 
   void start_session_numbering() {   // call with mu held (or from the constructor)
     if (counter) { session_base = counter->session_base(runtime.filepath_template); }
@@ -751,7 +763,9 @@ void BurstWriter::configure(const BurstRuntimeConfig& config) {
   impl_->configure_runtime(config);
 }
 
-void BurstWriter::arm() { impl_->arm_runtime(); }
+void BurstWriter::arm(uint64_t capture_index_base) {
+  impl_->arm_runtime(capture_index_base);
+}
 
 void BurstWriter::disarm(bool abort_capture) {
   impl_->disarm_runtime(abort_capture);
