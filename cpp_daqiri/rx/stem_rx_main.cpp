@@ -369,6 +369,8 @@ stem::BurstWriterConfig parse_burst_writer_cfg(const YAML::Node& root) {
       node["rearm_after_write"].as<bool>(cfg.rearm_after_write);
   cfg.strict_complete =
       node["strict_complete"].as<bool>(cfg.strict_complete);
+  cfg.capture_counter_file = node["capture_counter_file"].as<std::string>(
+      cfg.capture_counter_file);
   cfg.threshold = parse_threshold_cfg(node["threshold"]);
   return cfg;
 }
@@ -1483,7 +1485,9 @@ class FramePipeline {
   void configure_burst(const stem::BurstRuntimeConfig& config) {
     burst_writer_.configure(config);
   }
-  void arm_burst() { burst_writer_.arm(); }
+  void arm_burst(uint64_t capture_index_base = 0) {
+    burst_writer_.arm(capture_index_base);
+  }
   void disarm_burst(bool abort_capture) {
     burst_writer_.disarm(abort_capture);
   }
@@ -1990,7 +1994,7 @@ class RuntimeController {
         write_burst_runtime(pending_root_, value);
       }
       if (action == "arm") {
-        pipeline_->arm_burst();
+        pipeline_->arm_burst(node["capture_index_base"].as<uint64_t>(0));
       } else if (action == "disarm") {
         pipeline_->disarm_burst(false);
       } else if (action == "abort") {
@@ -2134,6 +2138,7 @@ class RuntimeController {
          << ",\"buckets_per_capture\":"
          << burst.config.buckets_per_capture
          << ",\"capture_count\":" << burst.config.capture_count
+         << ",\"next_capture_number\":" << burst.next_capture_number
          << ",\"rearm_after_write\":"
          << (burst.config.rearm_after_write ? "true" : "false")
          << ",\"strict_complete\":"

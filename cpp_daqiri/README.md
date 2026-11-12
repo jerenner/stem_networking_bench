@@ -507,6 +507,13 @@ true whenever `burst_writer.enabled` is true. For multiple receivers, the
 filepath template must include `{receiver}`. Supported substitutions are
 `{receiver}`, `{capture}`, `{stage}`, and `{first_frame}`.
 
+**Burst numbering (monotonic, shared):** `{capture}` is one sequence shared by all receivers of the process (rx0 and rx1 get
+the same number for a capture started together), persisted in `burst_writer.capture_counter_file` (default
+`/data/.stem_burst_counter`, empty = folder scan only) and never reused: a new arm/restart starts at
+max(counter file, 1 + highest number already in the target folder). Files are created exclusively (`H5F_ACC_EXCL`); if a name
+exists anyway the writer uses `..._dupN.h5` and logs it. Logic lives in `rx/stem_capture_counter.h` (test:
+`tests/test_capture_counter.cpp`), so every client of the receiver benefits, not only the GUI.
+
 Supported stages are:
 
 | Stage | Burst dtype | Definition |

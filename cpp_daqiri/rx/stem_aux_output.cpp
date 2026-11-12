@@ -3,6 +3,7 @@
  * All rights reserved. SPDX-License-Identifier: Apache-2.0
  */
 #include "stem_aux_output.h"
+#include "stem_capture_counter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -192,7 +193,6 @@ struct BurstWriter::Impl {
     bool done = false;
     bool abort_requested = false;
     uint64_t session_captures_started = 0;
-    uint64_t next_capture_index = 0;
     uint64_t next_expected_batch = 0;
     size_t next_buffer = 0;
     std::vector<Buffer*> active_buffers;
@@ -230,6 +230,8 @@ struct BurstWriter::Impl {
     runtime.strict_complete = config.strict_complete;
     runtime.threshold = config.threshold;
     if (!config.enabled) { return; }
+    counter = std::make_unique<CaptureCounter>(config.capture_counter_file);
+    start_session_numbering();
 #ifndef STEM_DAQIRI_HAVE_HDF5
     throw std::runtime_error(
         "burst_writer.enabled=true requires HDF5 support in stem_daqiri_rx");
@@ -401,7 +403,8 @@ struct BurstWriter::Impl {
 
     Job job;
     job.receiver_id = buffer->metadata.receiver_id;
-    job.capture_index = state.next_capture_index++;
+    job.capture_index = session_base + state.session_captures_started;
+    if (counter) { counter->commit(job.capture_index); }
     job.runtime = runtime;
     job.buffers = state.active_buffers;
     state.session_captures_started++;
@@ -429,13 +432,18 @@ struct BurstWriter::Impl {
 
 #ifdef STEM_DAQIRI_HAVE_HDF5
   void write_job(const Job& job) {
-    const std::string path = output_path(job);
+    const std::string wanted_path = output_path(job);
+    const std::string path = CaptureCounter::unique_path(wanted_path);
+    if (path != wanted_path) {
+      std::fprintf(stderr, "BurstWriter: %s already exists, writing %s instead (never overwriting)\n",
+                   wanted_path.c_str(), path.c_str());
+    }
     const std::filesystem::path filesystem_path(path);
     if (filesystem_path.has_parent_path()) {
       std::filesystem::create_directories(filesystem_path.parent_path());
     }
 
-    H5::H5File file(path, H5F_ACC_TRUNC);
+    H5::H5File file(path, H5F_ACC_EXCL);
     uint64_t total_frames = 0;
     for (const Buffer* buffer : job.buffers) {
       total_frames += buffer->metadata.frames;
@@ -602,6 +610,16 @@ struct BurstWriter::Impl {
                              [](const ReceiverState& receiver) {
                                return receiver.capturing || receiver.writing;
                              });
+    if (counter) {
+      // Folder scan (idle only, at most every 2 s: get_state is polled) keeps the reported number honest.
+      const auto now = std::chrono::steady_clock::now();
+      if (!state.busy && now - last_number_scan > std::chrono::seconds(2)) {
+        last_number_scan = now;
+        state.next_capture_number = counter->session_base(runtime.filepath_template);
+      } else {
+        state.next_capture_number = counter->next();
+      }
+    }
     return state;
   }
 
@@ -651,9 +669,10 @@ struct BurstWriter::Impl {
       state.session_captures_started = 0;
       state.done = false;
     }
+    start_session_numbering();
   }
 
-  void arm_runtime() {
+  void arm_runtime(uint64_t capture_index_base = 0) {
     if (!config.enabled) {
       throw std::runtime_error(
           "burst capability was not allocated; enable it and restart");
@@ -675,6 +694,8 @@ struct BurstWriter::Impl {
         state.done = false;
       }
     }
+    start_session_numbering();
+    if (capture_index_base > session_base) { session_base = capture_index_base; }   // coordinator floor, never lowers
   }
 
   void disarm_runtime(bool abort_capture) {
@@ -710,6 +731,14 @@ struct BurstWriter::Impl {
   std::thread worker;
   BurstWriterStats stats;
   BurstRuntimeConfig runtime;
+  // Burst numbering: one monotonic, persisted sequence shared by all receivers of this process.
+  std::unique_ptr<CaptureCounter> counter;
+  uint64_t session_base = 0;
+  mutable std::chrono::steady_clock::time_point last_number_scan{};
+
+  void start_session_numbering() {   // call with mu held (or from the constructor)
+    if (counter) { session_base = counter->session_base(runtime.filepath_template); }
+  }
 };
 
 BurstWriter::BurstWriter(const BurstWriterConfig& config, uint32_t height,
@@ -734,7 +763,9 @@ void BurstWriter::configure(const BurstRuntimeConfig& config) {
   impl_->configure_runtime(config);
 }
 
-void BurstWriter::arm() { impl_->arm_runtime(); }
+void BurstWriter::arm(uint64_t capture_index_base) {
+  impl_->arm_runtime(capture_index_base);
+}
 
 void BurstWriter::disarm(bool abort_capture) {
   impl_->disarm_runtime(abort_capture);

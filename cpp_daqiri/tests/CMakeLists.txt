@@ -41,3 +41,7 @@ if(Python3_Interpreter_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
             ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_sample_kernels.py)
 endif()
+
+add_executable(test_capture_counter test_capture_counter.cpp)
+target_compile_features(test_capture_counter PRIVATE cxx_std_17)
+add_test(NAME burst_capture_counter COMMAND test_capture_counter)
