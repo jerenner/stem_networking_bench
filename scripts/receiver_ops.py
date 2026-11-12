@@ -14,6 +14,38 @@ import time
 from typing import Any, Callable
 
 
+def restart_stage_problems(updates: dict, bad_pixel_available: bool = True) -> list[str]:
+    """Settings of a restart that the receiver would REFUSE at start-up (it then exits and the supervisor loops in RESTARTING).
+
+    Mirrors validate_processing_stage() in rx/stem_rx_main.cpp for the burst writer and the thinned (live) stream:
+      dark_subtracted  needs processor.subtract_dark_frame
+      dark_blr         needs processor.subtract_dark_frame and processor.apply_blr_correction
+      corrected / thresholded need a float processor path (any of dark, valid mask, BLR, dynamic mask on, or noop off)
+      raw_filtered     needs the bad-pixel filter mask available
+    updates = the full restart payload as built by restart_updates() (burst_writer, thinned_stream, processor)."""
+    proc = updates.get("processor", {}) or {}
+    dark = bool(proc.get("subtract_dark_frame"))
+    blr = bool(proc.get("apply_blr_correction"))
+    floaty = (not proc.get("noop", True)) or dark or bool(proc.get("apply_valid_pixel_mask")) or blr or \
+        bool(proc.get("apply_dynamic_half_column_mask"))
+    problems: list[str] = []
+    for key, label in (("burst_writer", "burst stage"), ("thinned_stream", "live-view stage")):
+        node = updates.get(key, {}) or {}
+        if not node.get("enabled", True):
+            continue
+        stage = node.get("processing_stage")
+        if stage == "dark_subtracted" and not dark:
+            problems.append(f"{label} 'dark_subtracted' needs 'Subtract dark frame' ticked (Apply on restart tab)")
+        elif stage == "dark_blr" and not (dark and blr):
+            need = [n for n, ok in (("Subtract dark frame", dark), ("Apply BLR", blr)) if not ok]
+            problems.append(f"{label} 'dark_blr' needs {' and '.join(need)} ticked (Apply on restart tab)")
+        elif stage in ("corrected", "thresholded") and not floaty:
+            problems.append(f"{label} '{stage}' needs a float processing path (tick Subtract dark frame or Apply BLR, or untick 'No-op')")
+        elif stage == "raw_filtered" and not bad_pixel_available:
+            problems.append(f"{label} 'raw_filtered' needs the bad-pixel filter mask (receiver started without it)")
+    return problems
+
+
 def leaf_paths(updates: dict, prefix: tuple = ()) -> dict[tuple, Any]:
     """{('processor', 'dark_frame_path'): '/x.h5', ...}: every non-dict value (lists are leaves)."""
     out: dict[tuple, Any] = {}

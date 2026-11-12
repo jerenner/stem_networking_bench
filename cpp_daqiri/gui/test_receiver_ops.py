@@ -162,5 +162,43 @@ class ApplyDarkTest(unittest.TestCase):
         self.assertEqual(rx.log[-1], "set_runtime")
 
 
+class RestartStageProblemsTest(unittest.TestCase):
+    """The receiver refuses dark_blr without BLR etc. at start-up (stuck RESTARTING 2026-11-11): the GUI must catch it first."""
+
+    @staticmethod
+    def payload(burst="raw", thin="raw", dark=False, blr=False, noop=True, burst_on=True, thin_on=True, valid=False, dyn=False):
+        return {"burst_writer": {"enabled": burst_on, "processing_stage": burst},
+                "thinned_stream": {"enabled": thin_on, "processing_stage": thin},
+                "processor": {"noop": noop, "subtract_dark_frame": dark, "apply_blr_correction": blr,
+                              "apply_valid_pixel_mask": valid, "apply_dynamic_half_column_mask": dyn}}
+
+    def test_the_stuck_case(self):
+        p = ro.restart_stage_problems(self.payload(burst="raw", thin="dark_blr", dark=True, blr=False))
+        self.assertEqual(len(p), 1)
+        self.assertIn("live-view stage 'dark_blr'", p[0])
+        self.assertIn("Apply BLR", p[0])
+
+    def test_burst_and_live_both_reported(self):
+        p = ro.restart_stage_problems(self.payload(burst="dark_blr", thin="dark_blr", dark=False, blr=False))
+        self.assertEqual(len(p), 2)
+        self.assertIn("Subtract dark frame and Apply BLR", p[0])
+
+    def test_valid_combinations(self):
+        for kw in (dict(burst="dark_blr", thin="dark_blr", dark=True, blr=True, noop=False),
+                   dict(burst="dark_subtracted", thin="thresholded", dark=True),
+                   dict(burst="corrected", thin="raw", blr=True, dark=True),
+                   dict(burst="raw", thin="raw_filtered")):
+            self.assertEqual(ro.restart_stage_problems(self.payload(**kw)), [], kw)
+
+    def test_dark_subtracted_and_float_path(self):
+        self.assertEqual(len(ro.restart_stage_problems(self.payload(burst="dark_subtracted", dark=False))), 1)
+        self.assertEqual(len(ro.restart_stage_problems(self.payload(thin="corrected", noop=True))), 1)
+        self.assertEqual(ro.restart_stage_problems(self.payload(thin="corrected", noop=False)), [])
+
+    def test_disabled_outputs_and_filter_mask(self):
+        self.assertEqual(ro.restart_stage_problems(self.payload(burst="dark_blr", burst_on=False, thin="raw")), [])
+        self.assertEqual(len(ro.restart_stage_problems(self.payload(burst="raw_filtered"), bad_pixel_available=False)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

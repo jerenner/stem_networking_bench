@@ -3097,10 +3097,29 @@ class MainWindow(QtWidgets.QMainWindow):
         except (ValueError, json.JSONDecodeError) as error:
             QtWidgets.QMessageBox.warning(self, "Invalid restart settings", str(error))
             return
+        # Refuse settings the receiver would reject at start-up (it would exit and the GUI would sit in RESTARTING)
+        bp = ((getattr(self, "last_state", None) or {}).get("bad_pixel_filter") or {})
+        problems = receiver_ops.restart_stage_problems(current, bad_pixel_available=bool(bp.get("available", True)))
+        if problems:
+            QtWidgets.QMessageBox.warning(
+                self, "Settings the receiver would refuse",
+                "Nothing was sent, because the receiver would not start with these settings:\n\n- " + "\n- ".join(problems),
+            )
+            return
         changes = receiver_ops.diff_updates(self.restart_baseline, current)
         pending = bool(((getattr(self, "last_state", None) or {}).get("acquisition") or {}).get("restart_pending"))
         if not changes:
             if restart and pending:
+                staged = receiver_ops.restart_stage_problems(
+                    (getattr(self, "last_state", None) or {}).get("pending_config") or {},
+                    bad_pixel_available=bool(bp.get("available", True)))
+                if staged:
+                    QtWidgets.QMessageBox.warning(
+                        self, "Staged settings the receiver would refuse",
+                        "The settings already staged in the receiver are invalid, nothing was sent:\n\n- " + "\n- ".join(staged)
+                        + "\n\nCorrect them in this tab (so that they differ from the running receiver) and apply again.",
+                    )
+                    return
                 answer = QtWidgets.QMessageBox.question(
                     self, "Restart acquisition",
                     "No setting changed in this tab, but settings are already staged in the receiver. "
