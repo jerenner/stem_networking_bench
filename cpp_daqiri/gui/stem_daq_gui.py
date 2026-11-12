@@ -702,6 +702,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cum_profile_plot.setLabel("left", "Mean cumulative signal (imaging rows)")
         self.cum_profile_plot.showGrid(x=True, y=True, alpha=0.2)
         self.viewer_tabs.addTab(self.cum_profile_plot, "Cumulative profile")
+        # One persistent curve per profile plot, updated with setData (clear()+plot() every refresh re-created the item and
+        # re-ran the auto-range/tick layout; a 1.5 px antialiased pen is also the slow path of the Qt stroker).
+        self.profile_curve = self.profile_plot.plot(pen=pg.mkPen("#e1763f", width=1), antialias=False, connect="finite")
+        self.cum_profile_curve = self.cum_profile_plot.plot(pen=pg.mkPen("#3f8fe1", width=1), antialias=False, connect="finite")
         self.viewer_tabs.currentChanged.connect(self.refresh_view)
         layout.addWidget(self.viewer_tabs, 1)
         return panel
@@ -1599,7 +1603,29 @@ class MainWindow(QtWidgets.QMainWindow):
             high = low + 1.0
         return float(low), float(high)
 
+    @staticmethod
+    def column_profile(image: np.ndarray) -> np.ndarray:
+        """Mean over the imaging rows per column, float64, NaN/inf-safe: columns without a finite pixel give NaN (not drawn)."""
+        rows = imaging_rows(image)
+        finite = np.isfinite(rows)
+        counts = finite.sum(axis=0)
+        total = np.where(finite, rows, 0.0).sum(axis=0, dtype=np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(counts > 0, total / np.maximum(counts, 1), np.nan)
+
     def refresh_view(self) -> None:
+        """Timed wrapper: a render slower than 0.4 s is reported (status bar + stderr) with its breakdown."""
+        t0 = time.perf_counter()
+        self._perf = {}
+        self._refresh_view()
+        total = time.perf_counter() - t0
+        if total > 0.4:
+            parts = ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in self._perf.items())
+            text = f"slow render: tab {self.viewer_tabs.currentIndex()} took {total * 1000:.0f} ms ({parts})"
+            print(text, file=sys.stderr, flush=True)
+            self.statusBar().showMessage(text, 8000)
+
+    def _refresh_view(self) -> None:
         if not self.receiver.currentText():
             return
         product = self.products.get(int(self.receiver.currentText()))
@@ -1612,12 +1638,14 @@ class MainWindow(QtWidgets.QMainWindow):
             f"first frame {metadata['first_frame']}  |  {complete}"
         )
         column_map = COLUMN_MAPS.get(self.column_map.currentText())
+        t_map = time.perf_counter()
         if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
             arrays = {
                 name: apply_column_map(image, column_map)
                 for name, image in arrays.items()
                 if name != "cumulative"
             }
+        self._perf["column map"] = time.perf_counter() - t_map
         tab = self.viewer_tabs.currentIndex()
         receiver = int(self.receiver.currentText())
         view_key = (receiver, tab)
@@ -1680,12 +1708,12 @@ class MainWindow(QtWidgets.QMainWindow):
             profile_source = arrays.get("sum", arrays.get("representative"))
             if profile_source is None:
                 return
-            profile = np.nanmean(imaging_rows(profile_source), axis=0)  # imaging rows only
-            self.profile_plot.clear()
-            self.profile_plot.plot(
-                profile,
-                pen=pg.mkPen("#e1763f", width=1.5),
-            )
+            t_p = time.perf_counter()
+            profile = self.column_profile(profile_source)  # imaging rows only
+            self._perf["profile"] = time.perf_counter() - t_p
+            t_p = time.perf_counter()
+            self.profile_curve.setData(profile, connect="finite")
+            self._perf["plot"] = time.perf_counter() - t_p
         elif tab == 4:
             combined = self.combined_cumulative()
             if combined is None:
@@ -1696,10 +1724,12 @@ class MainWindow(QtWidgets.QMainWindow):
             image = combined["image"]
             if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
                 image = apply_column_map(image, column_map)
-            self.cum_profile_plot.clear()
-            self.cum_profile_plot.plot(
-                np.nanmean(imaging_rows(image), axis=0), pen=pg.mkPen("#3f8fe1", width=1.5)
-            )
+            t_p = time.perf_counter()
+            profile = self.column_profile(image)
+            self._perf["profile"] = time.perf_counter() - t_p
+            t_p = time.perf_counter()
+            self.cum_profile_curve.setData(profile, connect="finite")
+            self._perf["plot"] = time.perf_counter() - t_p
             self.product_label.setText(
                 f"cumulative profile  |  epoch {combined['epoch']}  |  receiver {combined['receivers'][0]}  |  "
                 f"{combined['buckets']} buckets  |  {combined['frames']} frames"
