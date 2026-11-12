@@ -94,6 +94,9 @@ struct ProcessorConfig {
   std::string valid_pixel_mask_dataset = "/valid_pixel_mask";
   bool apply_blr_correction = false;
   uint32_t blr_rows = 30;
+  // Detector reference block per half = pattern row + meta row + 30 BLR rows; the first blr_edge_skip_rows rows at the
+  // detector edge are NOT part of the BLR baseline (0 restores the old window that included them).
+  uint32_t blr_edge_skip_rows = 2;
   uint32_t blr_zlp_width = 768;
   uint32_t blr_zlp_group_columns = 4;
   uint32_t blr_core_group_columns = 16;
@@ -290,6 +293,8 @@ ProcessorConfig parse_processor_cfg(const YAML::Node& root,
     cfg.apply_blr_correction =
         p["apply_blr_correction"].as<bool>(cfg.apply_blr_correction);
     cfg.blr_rows = p["blr_rows"].as<uint32_t>(cfg.blr_rows);
+    cfg.blr_edge_skip_rows =
+        p["blr_edge_skip_rows"].as<uint32_t>(cfg.blr_edge_skip_rows);
     cfg.blr_zlp_width =
         p["blr_zlp_width"].as<uint32_t>(cfg.blr_zlp_width);
     cfg.blr_zlp_group_columns = p["blr_zlp_group_columns"].as<uint32_t>(
@@ -1147,9 +1152,11 @@ class FramePipeline {
           "BLR correction and half-column masking require even frame height");
     }
     if (processor_.apply_blr_correction) {
-      if (processor_.blr_rows == 0 || height_ < 2 * processor_.blr_rows) {
+      if (processor_.blr_rows == 0 ||
+          height_ < 2 * (processor_.blr_rows + processor_.blr_edge_skip_rows)) {
         throw std::runtime_error(
-            "processor.blr_rows must be positive and fit in both frame halves");
+            "processor.blr_rows (+ blr_edge_skip_rows) must be positive and "
+            "fit in both frame halves");
       }
       if (processor_.blr_zlp_group_columns == 0 ||
           processor_.blr_core_group_columns == 0 ||
@@ -1363,7 +1370,8 @@ class FramePipeline {
         stem::visit_samples(original_input, raw_input_type_, [&](const auto* input) {
           stem::stem_compute_blr_baseline(
               input, dark, slot->gpu_blr_baseline, frames, height_,
-              width_, processor_.blr_rows, processor_.blr_zlp_width,
+              width_, processor_.blr_rows, processor_.blr_edge_skip_rows,
+              processor_.blr_zlp_width,
               processor_.blr_zlp_group_columns,
               processor_.blr_core_group_columns,
               processor_.subtract_dark_frame, stream);

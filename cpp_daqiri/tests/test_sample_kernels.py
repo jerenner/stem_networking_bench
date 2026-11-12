@@ -165,11 +165,34 @@ int main() {
       std::vector<float> baseline(frames * 2 * 2), baseline_float(baseline.size());
       launch(1, [&] {
         stem_compute_blr_baseline_kernel(input.data(), dark.data(), baseline.data(),
-            frames, height, width, 1, 2, 2, 2, 1, 2, subtract_dark);
+            frames, height, width, 1, 0, 2, 2, 2, 1, 2, subtract_dark);
         stem_compute_blr_baseline_kernel(float_input.data(), dark.data(), baseline_float.data(),
-            frames, height, width, 1, 2, 2, 2, 1, 2, subtract_dark);
+            frames, height, width, 1, 0, 2, 2, 2, 1, 2, subtract_dark);
       });
       require(baseline == baseline_float);
+      // BLR window: blr_rows=2 rows after skipping blr_edge_skip rows at the detector edge of each half
+      // (top: rows skip..skip+1, bottom: rows height-skip-2 .. height-skip-1), checked against a plain CPU average.
+      for (uint32_t skip : {0u, 1u}) {
+        std::vector<float> win(frames * 2 * 2);
+        launch(1, [&] {
+          stem_compute_blr_baseline_kernel(input.data(), dark.data(), win.data(),
+              frames, height, width, 2, skip, 2, 2, 2, 1, 2, subtract_dark);
+        });
+        for (uint32_t f = 0; f < frames; ++f) {
+          for (uint32_t half = 0; half < 2; ++half) {
+            const uint32_t row0 = half == 0 ? skip : height - skip - 2;
+            for (uint32_t bin = 0; bin < 2; ++bin) {
+              float sum = 0;
+              for (uint32_t r = row0; r < row0 + 2; ++r) {
+                for (uint32_t c = bin * 2; c < bin * 2 + 2; ++c) {
+                  sum += float(input[f * size + r * width + c]) - (subtract_dark ? dark[r * width + c] : 0.0f);
+                }
+              }
+              require(win[(f * 2 + half) * 2 + bin] == sum / 4.0f);
+            }
+          }
+        }
+      }
       std::vector<float> corrected(input.size()), mean(size);
       launch(1, [&] {
         stem_correct_with_blr_and_mean_kernel(input.data(), dark.data(), baseline.data(),
@@ -218,7 +241,7 @@ int main() {
       launch(1, [&] {
         stem_extract_representative_and_sum_kernel(input.data(), dark.data(),
             representative.data(), sums.data(), frames, size, width, 1,
-            subtract_dark, threshold, 2, -2, 1);
+            subtract_dark, threshold, 2, -2, 1, nullptr, nullptr, nullptr);  // accumulator, cumulative, zero_bits unused here
       });
       for (uint32_t pixel = 0; pixel < size; ++pixel) {
         float sum = 0;

@@ -141,22 +141,24 @@ void stem_gather_tile_packets_by_placement(
 // estimated from the unmodified input (optionally dark-subtracted), then the
 // conversion, dark subtraction, BLR subtraction, and batch mean are performed
 // in one pass for uint16, decoded int16, or float32 input.
+// BLR window: blr_edge_skip rows (pattern + meta = 2 on the detector) are skipped at the detector edge of each
+// half, then blr_rows rows are averaged (top rows 2..31, bottom rows 992..1021 for 2 + 30).
 void stem_compute_blr_baseline(
     const int16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_compute_blr_baseline(
     const uint16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_compute_blr_baseline(
     const float* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_correct_with_blr_and_mean(

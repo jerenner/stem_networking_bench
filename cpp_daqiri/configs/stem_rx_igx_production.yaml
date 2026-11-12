@@ -74,6 +74,8 @@ processor:
   valid_pixel_mask_dataset: "/valid_pixel_mask"
   apply_blr_correction: false
   blr_rows: 30
+  # pattern row + meta row sit at the detector edge of each half; the 30 BLR rows follow (rows 2..31 top, 992..1021 bottom)
+  blr_edge_skip_rows: 2
   blr_zlp_width: 768
   blr_zlp_group_columns: 4
   blr_core_group_columns: 16

@@ -347,7 +347,7 @@ template <typename InputT>
 __global__ void stem_compute_blr_baseline_kernel(
     const InputT* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, uint32_t zlp_bins,
     uint32_t bins_per_half, bool subtract_dark) {
   const uint64_t baseline_values =
@@ -368,7 +368,11 @@ __global__ void stem_compute_blr_baseline_kernel(
     const uint32_t group_start =
         is_zlp ? bin * zlp_group_columns
                : zlp_width + (bin - zlp_bins) * core_group_columns;
-    const uint32_t row_start = half == 0 ? 0 : height - blr_rows;
+    // The detector sends pattern row, meta row, then the 30 BLR rows at the detector EDGE of each half (top half: rows
+    // 0 / 1 / 2..31; bottom half in layout v2: rows 1023 / 1022 / 992..1021). The pattern and meta rows must NOT enter the
+    // baseline (they never cancel against the dark): skip blr_edge_skip rows at the edge, then average blr_rows rows.
+    const uint32_t row_start =
+        half == 0 ? blr_edge_skip : height - blr_edge_skip - blr_rows;
 
     float sum = 0.0f;
     for (uint32_t row_offset = 0; row_offset < blr_rows; ++row_offset) {
@@ -391,7 +395,7 @@ template <typename InputT>
 void launch_stem_compute_blr_baseline(
     const InputT* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   if (frames == 0 || height == 0 || width == 0 || blr_rows == 0) { return; }
 
@@ -406,40 +410,43 @@ void launch_stem_compute_blr_baseline(
       required_blocks > 65535ULL ? 65535ULL : required_blocks);
 
   stem_compute_blr_baseline_kernel<InputT><<<blocks, threads, 0, stream>>>(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, zlp_bins, bins_per_half,
-      subtract_dark);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      zlp_bins, bins_per_half, subtract_dark);
   check_cuda_launch("stem_compute_blr_baseline_kernel");
 }
 
 void stem_compute_blr_baseline(
     const uint16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 void stem_compute_blr_baseline(
     const int16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 void stem_compute_blr_baseline(
     const float* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 template <typename InputT>
