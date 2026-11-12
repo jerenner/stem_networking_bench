@@ -369,6 +369,8 @@ stem::BurstWriterConfig parse_burst_writer_cfg(const YAML::Node& root) {
       node["rearm_after_write"].as<bool>(cfg.rearm_after_write);
   cfg.strict_complete =
       node["strict_complete"].as<bool>(cfg.strict_complete);
+  cfg.capture_counter_file = node["capture_counter_file"].as<std::string>(
+      cfg.capture_counter_file);
   cfg.threshold = parse_threshold_cfg(node["threshold"]);
   return cfg;
 }

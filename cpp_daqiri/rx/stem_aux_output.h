@@ -59,6 +59,8 @@ struct BurstWriterConfig {
   uint64_t capture_count = 1;
   bool rearm_after_write = true;
   bool strict_complete = true;
+  // Persistent next free {capture} number (shared by all receivers; never decreases). Empty = scan the folder only.
+  std::string capture_counter_file = "/data/.stem_burst_counter";
   ThresholdConfig threshold;
 };
 
