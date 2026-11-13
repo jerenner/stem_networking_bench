@@ -3533,8 +3533,19 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         request = self.lifecycle_request
         if request is None:
+            # A transition that was NOT started from the lifecycle buttons (tile sync, board bring-up, a restart from another tab or
+            # another client) still gets the amber state and a running clock, measured from when the GUI first saw it.
+            if lifecycle in {"starting", "restarting", "stopping"}:
+                since = getattr(self, "_transition_since", None)
+                if since is None or since[0] != lifecycle:
+                    since = (lifecycle, time.monotonic())
+                    self._transition_since = since
+                self.acquisition_state.set_state(f"{lifecycle.upper()}... {time.monotonic() - since[1]:.0f} s", None)
+                return
+            self._transition_since = None
             self.acquisition_state.set_state(lifecycle.upper(), running)
             return
+        self._transition_since = None
         verb, sent = request
         elapsed = time.monotonic() - sent
         if not fresh:  # 1 s tick while polls are slow: only advance the clock
