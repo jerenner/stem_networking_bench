@@ -2407,6 +2407,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 text=True,
                 timeout=300,
             )
+            if "unrecognized arguments: --context" in run.stderr:
+                # the dark builder checked out on the receiver host is older than this GUI: build the dark without the metadata
+                context_arg = f" --context {shlex.quote(json.dumps(job.get('context') or {}))}"
+                run = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o["host"], cmd.replace(context_arg, "")],
+                    capture_output=True, text=True, timeout=300,
+                )
             lines = run.stdout.strip().splitlines()
             result = json.loads(lines[-1]) if lines else {
                 "ok": False, "error": run.stderr.strip()[-400:] or "no output"
