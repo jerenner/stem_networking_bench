@@ -175,6 +175,15 @@ class RestartTabTest(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(w._mode_queue, [])
 
+    def test_sensor_map_list_follows_the_receiver_state_after_the_first_fill(self) -> None:
+        w = self.loaded()                                         # first fill: the receiver reports no maps yet
+        self.assertEqual([w.restart_sensor_map.itemText(i) for i in range(w.restart_sensor_map.count())], ["none"])
+        later = copy.deepcopy(self.state)
+        later["sensor_remap"] = {"name": "none", "enabled": False, "available": ["10c", "10c-site1-H5"]}
+        w.update_state(later, populate=False)                     # a plain poll: the list must still fill in
+        self.assertEqual([w.restart_sensor_map.itemText(i) for i in range(w.restart_sensor_map.count())],
+                         ["none", "10c", "10c-site1-H5"])
+
 
 if __name__ == "__main__":
     unittest.main()

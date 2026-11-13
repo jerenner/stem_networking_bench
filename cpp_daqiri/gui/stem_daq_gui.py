@@ -3628,6 +3628,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_bad_pixel_status(state)
         self.update_processing_status(state)
         self.update_mode_badge(state)
+        self._sync_sensor_map_items(state)
         self._update_dark_warning()
         for button in self.burst_live_buttons:
             button.setEnabled(burst_available and running)
@@ -3696,7 +3697,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.burst_strict.setChecked(burst["strict_complete"])
         self.burst_zlp_threshold.setValue(burst["threshold"]["zlp"])
         self.burst_core_threshold.setValue(burst["threshold"]["core_loss"])
-        self.populate_restart(state["pending_config"])
+        self.populate_restart(state["pending_config"], state)
 
     @staticmethod
     def _set_combo(widget: QtWidgets.QComboBox, value: str) -> None:
@@ -3704,7 +3705,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if index >= 0:
             widget.setCurrentIndex(index)
 
-    def populate_restart(self, root: dict) -> None:
+    def _sync_sensor_map_items(self, state: dict) -> None:
+        """Keep the Sensor map dropdown equal to none + the maps the receiver reports (they appear once the receiver runs)."""
+        available = [n for n in ((state.get("sensor_remap") or {}).get("available") or []) if n != "none"]
+        names = ["none"] + available
+        current = self.restart_sensor_map.currentText() or "none"
+        items = [self.restart_sensor_map.itemText(i) for i in range(self.restart_sensor_map.count())]
+        if current not in names:
+            names.append(current)  # a staged choice the receiver does not list: shown, and refused when applying
+        if items == names:
+            return
+        self.restart_sensor_map.blockSignals(True)
+        self.restart_sensor_map.clear()
+        self.restart_sensor_map.addItems(names)
+        self.restart_sensor_map.setCurrentText(current)
+        self.restart_sensor_map.blockSignals(False)
+
+    def populate_restart(self, root: dict, state: dict | None = None) -> None:
         burst = root.get("burst_writer", {})
         thin = root.get("thinned_stream", {})
         processor = root.get("processor", {})
@@ -3719,7 +3736,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.restart_control_endpoint.setText(
             control.get("endpoint", "tcp://*:5557")
         )
-        remap_state = (getattr(self, "last_state", None) or {}).get("sensor_remap") or {}
+        remap_state = ((state if state is not None else getattr(self, "last_state", None)) or {}).get("sensor_remap") or {}
         wanted_map = str((root.get("sensor_remap") or {}).get("map", "none"))
         names = ["none"] + [n for n in remap_state.get("available", []) if n != "none"]
         if wanted_map not in names:
