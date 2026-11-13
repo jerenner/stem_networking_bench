@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end test of the supervisor's restore-last-good safety net with a fake receiver child.
+
+Build the supervisor first (needs yaml-cpp + zmq):
+  c++ -std=c++17 -I<inc> -Irx -Isupervisor -Icommon supervisor/stem_supervisor_main.cpp rx/stem_control_server.cpp -lyaml-cpp -lzmq -o <bin>
+Usage: test_supervisor_rollback.py <supervisor binary>   (skipped with exit 0 if no binary is given)
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import yaml
+import zmq
+
+HERE = Path(__file__).resolve().parent
+BINARY = sys.argv.pop(1) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.environ.get("SUPERVISOR_BIN", "")
+
+
+def call(endpoint, request, timeout_ms=4000):
+    sock = zmq.Context.instance().socket(zmq.REQ)
+    sock.setsockopt(zmq.LINGER, 0)
+    sock.setsockopt(zmq.RCVTIMEO, timeout_ms)
+    sock.setsockopt(zmq.SNDTIMEO, timeout_ms)
+    sock.connect(endpoint)
+    try:
+        sock.send_string(json.dumps(request))
+        return json.loads(sock.recv().decode())
+    finally:
+        sock.close()
+
+
+@unittest.skipUnless(BINARY and os.path.exists(BINARY), "no supervisor binary given")
+class RollbackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sup_e2e_"))
+        self.public = f"ipc://{self.tmp}/public.ipc"
+        base = {"control": {"enabled": True, "endpoint": self.public, "runtime_config_path": str(self.tmp / "runtime.yaml")},
+                "processor": {"apply_blr_correction": False}, "fake": {}}
+        self.base_path = self.tmp / "base.yaml"
+        self.base_path.write_text(yaml.safe_dump(base))
+        env = dict(os.environ,
+                   STEM_DAQIRI_RX_BIN=str(HERE / "fake_rx.py"),
+                   STEM_DAQIRI_CHILD_CONTROL_ENDPOINT=f"ipc://{self.tmp}/child.ipc",
+                   STEM_DAQIRI_CHILD_CONFIG=str(self.tmp / "child.yaml"),
+                   STEM_DAQIRI_RUNTIME_CONFIG=str(self.tmp / "runtime.yaml"),
+                   STEM_DAQIRI_LAST_GOOD_CONFIG=str(self.tmp / "last_good.yaml"),
+                   STEM_DAQIRI_STABLE_AFTER_SECONDS="1.0", STEM_DAQIRI_RESTART_DELAY_SECONDS="0.3")
+        self.proc = subprocess.Popen([BINARY, str(self.base_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        try:
+            call(self.public, {"command": "shutdown_supervisor"}, 1500)
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def state(self):
+        return call(self.public, {"command": "get_state"})
+
+    def wait_for(self, predicate, timeout=20.0, what=""):
+        end = time.time() + timeout
+        last = None
+        while time.time() < end:
+            try:
+                last = self.state()
+                if predicate(last):
+                    return last
+            except Exception as error:  # supervisor/child not answering yet
+                last = error
+            time.sleep(0.25)
+        self.fail(f"timeout waiting for {what}: {last}")
+
+    def stable(self):
+        """Wait until the running child has been alive long enough to be saved as the last good configuration."""
+        return self.wait_for(lambda s: s["supervisor"]["state"] == "running" and s["supervisor"]["restart_guard"]["last_good_saved"],
+                             what="a stable running child")
+
+    def test_failing_restart_is_rolled_back(self):
+        self.stable()
+        # Stage settings that make the next child exit at start-up (simulating a missing dark file), then restart.
+        call(self.public, {"command": "stage_restart", "updates": {"fake": {"fail_on_start": True}, "processor": {"apply_blr_correction": True}}})
+        call(self.public, {"command": "restart"})
+        state = self.wait_for(lambda s: s["supervisor"]["restart_guard"]["failure_id"] >= 1 and s["supervisor"]["state"] == "running",
+                              what="rollback to a running receiver")
+        guard = state["supervisor"]["restart_guard"]
+        self.assertTrue(guard["rolled_back"])
+        self.assertIn("status 1", guard["failure"])
+        # The restored receiver runs the OLD settings, not the failing ones.
+        self.assertFalse(state["effective_config"]["processor"]["apply_blr_correction"])
+        self.assertFalse(state["effective_config"]["fake"].get("fail_on_start", False))
+        # ... and a good restart afterwards still works (no stuck state).
+        call(self.public, {"command": "stage_restart", "updates": {"processor": {"apply_blr_correction": True}}})
+        call(self.public, {"command": "restart"})
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running" and s["effective_config"]["processor"]["apply_blr_correction"],
+                              what="good restart")
+        self.assertEqual(state["supervisor"]["restart_guard"]["failure_id"], 1)
+
+    def test_good_restart_is_not_rolled_back(self):
+        self.stable()
+        call(self.public, {"command": "stage_restart", "updates": {"processor": {"apply_blr_correction": True}}})
+        call(self.public, {"command": "restart"})
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running" and s["effective_config"]["processor"]["apply_blr_correction"],
+                              what="good restart")
+        self.assertEqual(state["supervisor"]["restart_guard"]["failure_id"], 0)
+        self.assertFalse(state["supervisor"]["restart_guard"]["rolled_back"])
+
+    def test_last_good_file_holds_the_working_settings(self):
+        self.stable()
+        saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
+        self.assertFalse(saved["processor"]["apply_blr_correction"])
+
+
+if __name__ == "__main__":
+    unittest.main()

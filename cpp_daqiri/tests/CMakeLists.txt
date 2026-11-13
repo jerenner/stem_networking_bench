@@ -35,6 +35,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 add_test(NAME detector_row_orientation COMMAND test_frame_rows)
 
+add_executable(test_restart_guard test_restart_guard.cpp)
+target_compile_features(test_restart_guard PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(test_restart_guard PRIVATE -Wall -Wextra -Werror)
+endif()
+add_test(NAME supervisor_restart_guard COMMAND test_restart_guard)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   add_test(NAME signed_kernel_math_cpu_emulation

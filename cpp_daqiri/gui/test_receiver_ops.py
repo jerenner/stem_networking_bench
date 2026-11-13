@@ -211,5 +211,25 @@ class RestartStageProblemsTest(unittest.TestCase):
         self.assertEqual(ro.restart_stage_problems(payload, sensor_maps_available=[]), [])
 
 
+class RestartGuardNoticeTest(unittest.TestCase):
+    def test_first_state_only_records_the_id(self):
+        self.assertEqual(ro.restart_guard_notice({"failure_id": 3, "failure": "old"}, None), (3, None))
+        self.assertEqual(ro.restart_guard_notice(None, None), (0, None))
+
+    def test_new_failure_with_rollback(self):
+        seen, text = ro.restart_guard_notice({"failure_id": 4, "failure": "RX exited with status 1", "rolled_back": True}, 3)
+        self.assertEqual(seen, 4)
+        self.assertIn("restored the last configuration that worked", text)
+        self.assertIn("status 1", text)
+
+    def test_new_failure_without_history(self):
+        seen, text = ro.restart_guard_notice({"failure_id": 1, "failure": "no earlier", "rolled_back": False}, 0)
+        self.assertEqual(seen, 1)
+        self.assertIn("no earlier working configuration", text)
+
+    def test_same_id_is_silent(self):
+        self.assertEqual(ro.restart_guard_notice({"failure_id": 4, "rolled_back": True}, 4), (4, None))
+
+
 if __name__ == "__main__":
     unittest.main()

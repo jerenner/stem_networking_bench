@@ -3303,6 +3303,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def update_state(self, state: dict, populate: bool) -> None:
         self._update_instrument(state.get("instrument", {}))
+        self._seen_failure_id, restart_failure_text = receiver_ops.restart_guard_notice(
+            (state.get("supervisor") or {}).get("restart_guard"), getattr(self, "_seen_failure_id", None))
+        if restart_failure_text:
+            self.statusBar().showMessage("Restart failed: " + restart_failure_text.split("\n")[0], 30000)
+            QtWidgets.QMessageBox.warning(self, "Receiver restart failed", restart_failure_text)
         burst, thinned = state["burst_writer"], state["thinned_stream"]
         acquisition = state["acquisition"]
         running = bool(

@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "stem_control_server.h"
+#include "stem_restart_guard.h"
 
 extern char** environ;
 
@@ -179,7 +180,10 @@ class PersistentSupervisor {
         child_config_(getenv_or("STEM_DAQIRI_CHILD_CONFIG",
                                 "/tmp/stem_daqiri_child.yaml")),
         restart_delay_seconds_(
-            getenv_double("STEM_DAQIRI_RESTART_DELAY_SECONDS", 1.0)) {
+            getenv_double("STEM_DAQIRI_RESTART_DELAY_SECONDS", 1.0)),
+        last_good_config_(getenv_or("STEM_DAQIRI_LAST_GOOD_CONFIG",
+                                    "/tmp/stem_daqiri_last_good.yaml")),
+        guard_(getenv_double("STEM_DAQIRI_STABLE_AFTER_SECONDS", 20.0)) {
     const YAML::Node original_root = YAML::LoadFile(initial_config);
     if (!original_root["control"] ||
         !original_root["control"]["enabled"].as<bool>(false)) {
@@ -221,6 +225,8 @@ class PersistentSupervisor {
         : "{\"enabled\":false,\"service_online\":false,\"mode\":\"disabled\"}";
     prepare_child_config(initial_config, child_config_);
     current_child_config_ = child_config_;
+    // A last good configuration from an earlier run of this supervisor (same container) can be restored too.
+    guard_.set_has_last_good(std::filesystem::is_regular_file(last_good_config_));
     cached_state_ = initial_state(original_root);
   }
 
@@ -274,6 +280,35 @@ class PersistentSupervisor {
                                              128 + WTERMSIG(status);
     child_pid_ = -1;
     last_exit_code_ = exit_code;
+    // Safety net: a restart with new settings whose receiver dies before it ever ran stably is rolled back to the
+    // last configuration that did run (instead of leaving the system stuck in RESTARTING/error).
+    {
+      const bool expected = operator_stop_requested_ || stopping_ ||
+                            exit_code == kRestartExitCode || exit_code == 0;
+      const auto decision = guard_.on_exit(exit_code, expected, now_seconds());
+      if (decision.action == stem::RestartGuard::Action::kRollback &&
+          std::filesystem::is_regular_file(last_good_config_)) {
+        ++failure_id_;
+        failure_message_ = decision.reason;
+        rolled_back_ = true;
+        std::cerr << "DAQ supervisor: " << decision.reason << "\n";
+        current_child_config_ = last_good_config_;
+        launch_is_rollback_ = true;
+        lifecycle_ = "restarting";
+        last_error_ = decision.reason;
+        restart_due_ = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(static_cast<int64_t>(
+                           restart_delay_seconds_ * 1000.0));
+        restart_scheduled_ = true;
+        return;
+      }
+      if (decision.action == stem::RestartGuard::Action::kGiveUp) {
+        ++failure_id_;
+        failure_message_ = decision.reason;
+        rolled_back_ = false;
+        std::cerr << "DAQ supervisor: " << decision.reason << "\n";
+      }
+    }
     if (operator_stop_requested_) {
       operator_stop_requested_ = false;
       lifecycle_ = "stopped";
@@ -684,6 +719,25 @@ class PersistentSupervisor {
     write_yaml_atomic(child, destination);
   }
 
+  static double now_seconds() {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
+  // The running child's config has proven itself: keep it as the configuration to fall back to.
+  void promote_last_good_locked() {
+    try {
+      if (!candidate_snapshot_.empty() &&
+          std::filesystem::is_regular_file(candidate_snapshot_)) {
+        std::filesystem::copy_file(candidate_snapshot_, last_good_config_,
+                                   std::filesystem::copy_options::overwrite_existing);
+        rolled_back_ = false;
+      }
+    } catch (const std::exception& error) {
+      std::cerr << "DAQ supervisor: cannot save the last good config: " << error.what() << "\n";
+    }
+  }
+
   void remove_stale_ipc_socket() const {
     constexpr const char* prefix = "ipc://";
     if (child_endpoint_.rfind(prefix, 0) == 0) {
@@ -724,6 +778,18 @@ class PersistentSupervisor {
     operator_stop_requested_ = false;
     lifecycle_ = "starting";
     last_error_.clear();
+    // Remember exactly what this child was started with: it becomes the "last good" config once it has run stably.
+    try {
+      candidate_snapshot_ = last_good_config_ + ".candidate";
+      if (config != last_good_config_) {
+        std::filesystem::copy_file(config, candidate_snapshot_,
+                                   std::filesystem::copy_options::overwrite_existing);
+      }
+    } catch (const std::exception& error) {
+      std::cerr << "DAQ supervisor: cannot snapshot " << config << ": " << error.what() << "\n";
+    }
+    guard_.on_launch(launch_is_rollback_, now_seconds());
+    launch_is_rollback_ = false;
     std::cerr << "DAQ supervisor started RX pid " << child_pid_ << " using "
               << config << "\n";
   }
@@ -798,6 +864,7 @@ class PersistentSupervisor {
       std::lock_guard<std::mutex> lock(mu_);
       cache_if_state_locked(response);
       if (lifecycle_ == "starting") { lifecycle_ = "running"; }
+      if (guard_.on_alive(now_seconds())) { promote_last_good_locked(); }
       return decorate_state_locked(response, message);
     } catch (...) {
       std::lock_guard<std::mutex> lock(mu_);
@@ -844,7 +911,11 @@ class PersistentSupervisor {
                 std::to_string(child_pid_) + ",\"public_endpoint\":\"" +
                 json_escape(public_endpoint_) + "\",\"last_exit_code\":" +
                 std::to_string(last_exit_code_) + ",\"last_error\":\"" +
-                json_escape(last_error_) + "\"}";
+                json_escape(last_error_) + "\",\"restart_guard\":{\"last_good_saved\":" +
+                (guard_.has_last_good() ? "true" : "false") + ",\"rolled_back\":" +
+                (rolled_back_ ? "true" : "false") + ",\"failure_id\":" +
+                std::to_string(failure_id_) + ",\"failure\":\"" +
+                json_escape(failure_message_) + "\"}}";
     response += ",\"instrument\":" + cached_instrument_state_;
     if (!message.empty()) {
       response += ",\"supervisor_message\":\"" + json_escape(message) + "\"";
@@ -895,6 +966,14 @@ class PersistentSupervisor {
   bool instrument_enabled_ = false;
   bool launch_instrument_service_ = false;
   std::chrono::steady_clock::time_point restart_due_{};
+  // Restore-last-good safety net (see stem_restart_guard.h)
+  std::string last_good_config_;
+  std::string candidate_snapshot_;
+  stem::RestartGuard guard_;
+  bool launch_is_rollback_ = false;
+  bool rolled_back_ = false;
+  uint64_t failure_id_ = 0;
+  std::string failure_message_;
 };
 
 }  // namespace
