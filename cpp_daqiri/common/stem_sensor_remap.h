@@ -64,6 +64,32 @@ struct SensorRemap {
     for (uint8_t f : vflip) {
       if (f > 1) { throw std::runtime_error("sensor remap '" + name + "': vflip must be 0/1"); }
     }
+    // Structure the receiver relies on: the ZLP block (native and sensor columns 0..767) stays a block, and the BLR groups (4 columns in
+    // the ZLP, 16 in the core) stay whole: each native group lands in ONE aligned sensor group, flipped uniformly.
+    constexpr uint32_t kZlp = 768, kZlpGroup = 4, kCoreGroup = 16;
+    for (uint32_t n = 0; n < FRAME_WIDTH; ++n) {
+      if ((n < kZlp) != (col[n] < kZlp)) {
+        throw std::runtime_error("sensor remap '" + name + "': the ZLP block (columns 0..767) must map onto itself");
+      }
+    }
+    const auto check_groups = [&](uint32_t begin, uint32_t end, uint32_t width) {
+      for (uint32_t g = begin; g < end; g += width) {
+        const uint32_t sensor_group = col[g] / width;
+        for (uint32_t k = 0; k < width; ++k) {
+          if (col[g + k] / width != sensor_group) {
+            throw std::runtime_error("sensor remap '" + name + "': a " + std::to_string(width) +
+                                     "-column BLR group is split by the map (native column " + std::to_string(g + k) + ")");
+          }
+        }
+        for (uint32_t k = 1; k < width; ++k) {
+          if (vflip[sensor_group * width + k] != vflip[sensor_group * width]) {
+            throw std::runtime_error("sensor remap '" + name + "': vflip is not uniform inside a BLR group");
+          }
+        }
+      }
+    };
+    check_groups(0, kZlp, kZlpGroup);
+    check_groups(kZlp, FRAME_WIDTH, kCoreGroup);
   }
 
   // Host-side equivalent of the gather's placement of a NATIVE-oriented frame

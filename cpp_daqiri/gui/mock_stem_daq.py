@@ -355,6 +355,8 @@ def handle(state: dict, request: dict) -> dict:
             node = request["processor"]
             if not processor_state["always_float"]:
                 raise ValueError("runtime dark/BLR switching needs processor.always_float=true (start-up setting)")
+            if state["burst_writer"].get("armed") or state["burst_writer"].get("busy"):
+                raise ValueError("dark/BLR settings cannot change while the burst writer is armed or writing: disarm it first")
             dark = bool(node.get("subtract_dark_frame", processor_state["subtract_dark_frame"]))
             blr = bool(node.get("apply_blr_correction", processor_state["apply_blr_correction"]))
             for section, label in (("burst_writer", "burst_writer"), ("thinned_stream", "thinned_stream")):

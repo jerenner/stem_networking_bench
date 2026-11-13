@@ -45,12 +45,14 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -237,7 +239,8 @@ struct StemRxConfig {
   // Sensor remap applied in the tile gather (null = none). Shared by all
   // receivers; selected at start-up (top-level YAML sensor_remap.map).
   std::shared_ptr<const stem::SensorRemap> sensor_remap;
-  bool sensor_remap_masks_native = true;  // mask files are in native column order
+  bool sensor_remap_masks_native = true;  // the bad-pixel candidate mask file is in native column order
+  std::string sensor_remap_description_json = "{\"name\":\"none\",\"enabled\":false}";  // published ONCE by main()
 
   uint16_t effective_payload_size() const {
     return stem::resolve_tile_payload_size(
@@ -671,6 +674,7 @@ SensorRemapSelection load_sensor_remap(const YAML::Node& root) {
   if (!file.empty()) {
     try {
       const YAML::Node doc = YAML::LoadFile(file);
+      if (!doc["maps"] || !doc["maps"].IsMap()) { throw std::runtime_error("no 'maps' table in the file"); }
       maps = doc["maps"];
       if (maps) {
         for (const auto& entry : maps) { available.push_back(entry.first.as<std::string>()); }
@@ -681,10 +685,18 @@ SensorRemapSelection load_sensor_remap(const YAML::Node& root) {
       }
     }
   }
+  const auto escape = [](const std::string& text) {
+    std::string out;
+    for (char c : text) {
+      if (c == '"' || c == '\\') { out += '\\'; }
+      out += (static_cast<unsigned char>(c) < 0x20) ? ' ' : c;
+    }
+    return out;
+  };
   std::ostringstream names;
   names << "[";
   for (size_t i = 0; i < available.size(); ++i) {
-    names << (i ? "," : "") << "\"" << available[i] << "\"";
+    names << (i ? "," : "") << "\"" << escape(available[i]) << "\"";
   }
   names << "]";
   if (name == "none" || name.empty()) {
@@ -700,6 +712,9 @@ SensorRemapSelection load_sensor_remap(const YAML::Node& root) {
   remap->name = name;
   remap->description = maps[name]["description"].as<std::string>("");
   for (uint32_t v : maps[name]["col"].as<std::vector<uint32_t>>()) {
+    if (v >= stem::FRAME_WIDTH) {
+      throw std::runtime_error("sensor_remap '" + name + "': column index out of range");
+    }
     remap->col.push_back(static_cast<uint16_t>(v));
   }
   remap->vflip.assign(stem::FRAME_WIDTH, 0);
@@ -720,7 +735,7 @@ SensorRemapSelection load_sensor_remap(const YAML::Node& root) {
                              expected + ", computed " + hash_hex + ")");
   }
   std::ostringstream json;
-  json << "{\"name\":\"" << name << "\",\"enabled\":true,\"hash\":\"" << hash_hex
+  json << "{\"name\":\"" << escape(name) << "\",\"enabled\":true,\"hash\":\"" << hash_hex
        << "\",\"vflip_columns\":"
        << std::count(remap->vflip.begin(), remap->vflip.end(), uint8_t{1})
        << ",\"available\":" << names.str() << "}";
@@ -782,7 +797,12 @@ std::vector<StemRxConfig> parse_stem_rx_cfgs(const YAML::Node& root) {
   const SensorRemapSelection remap_selection = load_sensor_remap(root);
   base.sensor_remap = remap_selection.remap;
   base.sensor_remap_masks_native = remap_selection.masks_native;
-  stem::set_sensor_remap_description(remap_selection.description_json);
+  // NOT published here: this function also parses the PENDING config at `restart`, while the process still runs the old tables.
+  base.sensor_remap_description_json = remap_selection.description_json;
+  if (base.synthetic_source && base.synthetic.validate_output && remap_selection.remap) {
+    throw std::runtime_error(
+        "synthetic.validate_output compares the native tile layout and cannot be combined with sensor_remap.map != none");
+  }
 
   if (base.synthetic_source) {
     std::vector<StemRxConfig> synthetic_cfgs;
@@ -1213,13 +1233,15 @@ class FramePipeline {
                 uint32_t receiver_count,
                 stem::SampleType raw_input_type = stem::SampleType::kUint16,
                 stem::FrameRowFlips row_flips = {},
-                std::shared_ptr<const stem::SensorRemap> native_mask_remap = nullptr)
+                std::shared_ptr<const stem::SensorRemap> native_mask_remap = nullptr,
+                std::string active_remap_name = "none")
       : processor_(processor),
         height_(height),
         width_(width),
         raw_input_type_(raw_input_type),
         row_flips_(row_flips),
         native_mask_remap_(std::move(native_mask_remap)),
+        active_remap_name_(std::move(active_remap_name)),
         sink_(writer),
         burst_writer_(burst_writer, height, width, frames_per_bucket,
                       receiver_count, raw_input_type),
@@ -1245,13 +1267,13 @@ class FramePipeline {
       throw std::runtime_error(
           "processor.dynamic_mask_threshold_offset must be non-negative");
     }
-    if ((processor_.apply_blr_correction ||
+    if ((processor_.apply_blr_correction || processor_.always_float ||
          processor_.apply_dynamic_half_column_mask) &&
         height_ % 2 != 0) {
       throw std::runtime_error(
           "BLR correction and half-column masking require even frame height");
     }
-    if (processor_.apply_blr_correction) {
+    if (processor_.apply_blr_correction || processor_.always_float) {  // BLR can be switched on at runtime in float mode
       if (processor_.blr_rows == 0 ||
           height_ < 2 * (processor_.blr_rows + processor_.blr_edge_skip_rows)) {
         throw std::runtime_error(
@@ -1285,7 +1307,7 @@ class FramePipeline {
         STEM_CUDA_TRY(cudaMemset(gpu_dark_frame_, 0, dark_values * sizeof(float)));
       }
       dark_active_.store(gpu_dark_frame_);
-      if (gpu_dark_frame_ != nullptr && processor_.subtract_dark_frame) {
+      if (gpu_dark_frame_ != nullptr && processor_.subtract_dark_frame && !processor_.dark_frame_path.empty()) {
         dark_path_loaded_ = processor_.dark_frame_path;
         dark_loaded_unix_.store(static_cast<int64_t>(std::time(nullptr)));
       }
@@ -1307,6 +1329,7 @@ class FramePipeline {
       throw;
     }
     publish_bad_pixel_description();
+    publish_processing_description();
   }
 
   ~FramePipeline() {
@@ -1361,7 +1384,10 @@ class FramePipeline {
     const uint32_t frames = metadata.frames;
     if (frames == 0) { return; }
 
-    // Runtime flags / dark are read ONCE per bucket so every kernel of this bucket sees the same configuration.
+    // Runtime flags / dark are read ONCE per bucket so every kernel of this bucket sees the same configuration. The shared lock is
+    // held until all kernels of this bucket are ENQUEUED, so load_dark (exclusive lock + device sync) can never free/overwrite a
+    // dark buffer whose pointer was read but whose kernels are not launched yet.
+    std::shared_lock<std::shared_mutex> dark_guard(dark_rw_);
     float* const dark_ptr = dark_active_.load();
     const bool sub_dark = subtract_dark_rt_.load() && dark_ptr != nullptr;
     const bool blr = apply_blr_rt_.load() && slot->gpu_blr_baseline != nullptr;
@@ -1620,6 +1646,7 @@ class FramePipeline {
     bool dark_loaded = false;   // a real dark (file) is in use; false = all zeros
     std::string dark_path;
     int64_t dark_loaded_unix = 0;
+    std::string dark_remap_warning;  // the dark was taken with another sensor map than the one in use ("" = fine / unknown)
   };
   ProcessorState processor_state() const {
     ProcessorState state;
@@ -1630,7 +1657,25 @@ class FramePipeline {
     state.dark_path = dark_path_loaded_;
     state.dark_loaded = !dark_path_loaded_.empty();
     state.dark_loaded_unix = dark_loaded_unix_.load();
+    state.dark_remap_warning = dark_remap_warning_;
     return state;
+  }
+
+  // One-line JSON of the dark / BLR state, written as the "processing_state" attribute of every burst file and into the thinned metadata.
+  void publish_processing_description() const {
+    const auto s = processor_state();
+    std::ostringstream json;
+    json << "{\"subtract_dark_frame\":" << (s.subtract_dark ? "true" : "false")
+         << ",\"apply_blr_correction\":" << (s.apply_blr ? "true" : "false")
+         << ",\"always_float\":" << (s.always_float ? "true" : "false")
+         << ",\"dark_loaded\":" << (s.dark_loaded ? "true" : "false")
+         << ",\"dark_path\":\"";
+    for (char c : s.dark_path) {
+      if (c == '"' || c == '\\') { json << '\\'; }
+      json << (static_cast<unsigned char>(c) < 0x20 ? ' ' : c);
+    }
+    json << "\",\"dark_loaded_unix\":" << s.dark_loaded_unix << "}";
+    stem::set_processing_state_description(json.str());
   }
   void set_processor_flags(bool subtract_dark, bool apply_blr) {
     if (!processor_.always_float) {
@@ -1639,16 +1684,21 @@ class FramePipeline {
     }
     subtract_dark_rt_.store(subtract_dark);
     apply_blr_rt_.store(apply_blr);
+    publish_processing_description();
   }
   // Load a dark frame from an HDF5 file while running. Double buffered: the new dark is copied into the buffer that is not in
   // use and then published atomically, so no bucket ever sees a half-written dark.
-  void load_dark(const std::string& path, const std::string& dataset) {
+  void load_dark(const std::string& path, const std::string& dataset, bool force = false) {
     if (!processor_.always_float) {
       throw std::runtime_error(
           "runtime dark loading needs processor.always_float=true (start-up setting); stage it and restart");
     }
+    if (processor_.apply_valid_pixel_mask) {
+      throw std::runtime_error(
+          "the valid-pixel mask is read from the dark file at start-up: change the dark with a restart (or switch the mask off)");
+    }
 #ifndef STEM_DAQIRI_HAVE_HDF5
-    (void)path; (void)dataset;
+    (void)path; (void)dataset; (void)force;
     throw std::runtime_error("loading a dark needs HDF5 support, which this build lacks");
 #else
     H5::Exception::dontPrint();
@@ -1659,10 +1709,14 @@ class FramePipeline {
       throw std::runtime_error(std::string("cannot read the dark frame ") + path + ":" + dataset + ": " + e.getCDetailMsg());
     }
     validate_correction_shape(dark, "dark frame");
+    check_dark_remap(path, dataset, !force);  // throws unless force when the dark was taken with another sensor map
+    {
+    // Exclusive: no bucket is between "read the dark pointer" and "kernels enqueued" while the buffers are swapped.
+    std::unique_lock<std::shared_mutex> exclusive(dark_rw_);
     std::lock_guard<std::mutex> lock(dark_mu_);
     const uint64_t pixels = static_cast<uint64_t>(height_) * width_;
     if (gpu_dark_alt_ == nullptr) { STEM_CUDA_TRY(cudaMalloc(&gpu_dark_alt_, pixels * sizeof(float))); }
-    // Whatever last used the inactive buffer (an earlier dark) has long finished; make sure before overwriting it.
+    // Kernels already enqueued may still read either buffer: wait for them (assumes no persistent GPU kernel runs in this process).
     STEM_CUDA_TRY(cudaDeviceSynchronize());
     STEM_CUDA_TRY(cudaMemcpy(gpu_dark_alt_, dark.pixels.data(), pixels * sizeof(float), cudaMemcpyHostToDevice));
     std::swap(gpu_dark_frame_, gpu_dark_alt_);
@@ -1670,6 +1724,44 @@ class FramePipeline {
     dark_path_loaded_ = path;
     dark_loaded_unix_.store(static_cast<int64_t>(std::time(nullptr)));
     std::cout << "loaded dark frame at runtime " << path << ":" << dark.dataset_path << "\n";
+    }  // locks released
+    publish_processing_description();
+#endif
+  }
+
+  // Sensor map the dark was taken with (dark_meta_json attribute written by scripts/dark/take_dark_from_bursts.py), "" if unknown.
+  // Mismatch with the map in use: runtime load = error (unless forced); start-up = warning in the log and in the state.
+  void check_dark_remap(const std::string& path, const std::string& dataset, bool throw_on_mismatch) {
+#ifdef STEM_DAQIRI_HAVE_HDF5
+    std::string dark_map;
+    try {
+      H5::H5File file(path, H5F_ACC_RDONLY);
+      H5::DataSet ds = file.openDataSet(normalize_hdf5_dataset_path(dataset));
+      if (ds.attrExists("dark_meta_json")) {
+        H5::Attribute attribute = ds.openAttribute("dark_meta_json");
+        std::string text;
+        attribute.read(attribute.getStrType(), text);
+        const YAML::Node meta = YAML::Load(text);
+        if (meta && meta["sensor_remap"] && meta["sensor_remap"].IsMap()) {
+          dark_map = meta["sensor_remap"]["name"].as<std::string>("none");
+        }
+      }
+    } catch (const std::exception&) {
+      return;  // unreadable metadata: no check (the file itself is validated elsewhere)
+    } catch (const H5::Exception&) {
+      return;
+    }
+    if (dark_map.empty() || dark_map == active_remap_name_) {
+      dark_remap_warning_.clear();
+      return;
+    }
+    const std::string text = "the dark was taken with sensor map '" + dark_map + "' but this receiver uses '" +
+                             active_remap_name_ + "': pixel order differs, retake the dark";
+    if (throw_on_mismatch) { throw std::runtime_error(text + " (send \"force\": true to load it anyway)"); }
+    dark_remap_warning_ = text;
+    std::cerr << "WARNING: " << text << "\n";
+#else
+    (void)path; (void)dataset; (void)throw_on_mismatch;
 #endif
   }
   void arm_burst(uint64_t capture_index_base = 0) {
@@ -1851,8 +1943,10 @@ class FramePipeline {
   }
 
   void load_correction_inputs() {
+    // float mode: "subtract dark" with an empty dark path = the zero dark (what a runtime switch-on without a loaded dark means)
+    const bool zero_dark = processor_.always_float && processor_.dark_frame_path.empty();
     const bool needs_hdf5 =
-        processor_.subtract_dark_frame || processor_.apply_valid_pixel_mask;
+        (processor_.subtract_dark_frame && !zero_dark) || processor_.apply_valid_pixel_mask;
     if (!needs_hdf5) { return; }
     if (processor_.dark_frame_path.empty()) {
       throw std::runtime_error(
@@ -1867,9 +1961,10 @@ class FramePipeline {
     H5::Exception::dontPrint();
     const uint64_t frame_pixels = static_cast<uint64_t>(height_) * width_;
     try {
-      if (processor_.subtract_dark_frame) {
+      if (processor_.subtract_dark_frame && !zero_dark) {
         Hdf5FrameData dark = read_single_frame_float_dataset(
             processor_.dark_frame_path, processor_.dark_frame_dataset);
+        check_dark_remap(processor_.dark_frame_path, processor_.dark_frame_dataset, false);
         validate_correction_shape(dark, "dark frame");
         STEM_CUDA_TRY(
             cudaMalloc(&gpu_dark_frame_, frame_pixels * sizeof(float)));
@@ -1884,7 +1979,7 @@ class FramePipeline {
         Hdf5FrameData mask = read_single_frame_float_dataset(
             processor_.dark_frame_path, processor_.valid_pixel_mask_dataset);
         validate_correction_shape(mask, "valid pixel mask");
-        remap_native_mask(mask);
+        // NOT remapped: it comes from the dark file, which was built from receiver-order (already remapped) bursts.
         STEM_CUDA_TRY(
             cudaMalloc(&gpu_valid_mask_, frame_pixels * sizeof(float)));
         STEM_CUDA_TRY(cudaMemcpy(gpu_valid_mask_, mask.pixels.data(),
@@ -1907,17 +2002,20 @@ class FramePipeline {
   uint32_t width_ = 0;
   stem::SampleType raw_input_type_ = stem::SampleType::kUint16;
   stem::FrameRowFlips row_flips_;
-  // Non-null: correction/mask files are in native column order and are put
-  // through the sensor remap when loaded (the dark is NOT transformed: it must
-  // be taken with the same remap).
+  // Non-null: the bad-pixel candidate mask file is in native column order and is put through the sensor remap when
+  // loaded. The dark and the valid-pixel mask (stored in the dark file) are NOT transformed: they are built from
+  // receiver-order bursts and must be taken with the same remap.
   std::shared_ptr<const stem::SensorRemap> native_mask_remap_;
+  std::string active_remap_name_ = "none";   // sensor map the frames of this process are in (dark compatibility check)
   float* gpu_dark_frame_ = nullptr;      // buffer holding the active dark (swapped with gpu_dark_alt_ on a runtime load)
   float* gpu_dark_alt_ = nullptr;
   std::atomic<float*> dark_active_{nullptr};
   std::atomic<bool> subtract_dark_rt_{false};
   std::atomic<bool> apply_blr_rt_{false};
   mutable std::mutex dark_mu_;
+  mutable std::shared_mutex dark_rw_;
   std::string dark_path_loaded_;         // file of the dark in use ("" = zeros / none)
+  std::string dark_remap_warning_;
   std::atomic<int64_t> dark_loaded_unix_{0};
   float* gpu_valid_mask_ = nullptr;
   uint8_t* gpu_bad_pixel_mask_ = nullptr;
@@ -2068,6 +2166,7 @@ class RuntimeController {
 
  private:
   void apply_runtime(const YAML::Node& request) {
+    std::function<void()> deferred_processor_apply;  // flags being switched OFF are applied after the stage blocks
     // Handled first so one request can enable the filter AND select raw_filtered.
     if (request["bad_pixel_filter"]) {
       const auto node = request["bad_pixel_filter"];
@@ -2092,38 +2191,66 @@ class RuntimeController {
       }
     }
     // Runtime dark / BLR (processor.always_float): {"processor": {"subtract_dark_frame": b, "apply_blr_correction": b,
-    // "dark_frame_path": p, "dark_frame_dataset": d}}. Handled before the stage blocks so one request can load a dark, switch the flags
-    // AND select dark_blr. A flag cannot be switched off while the burst writer / live view uses a stage that needs it.
+    // "dark_frame_path": p, "dark_frame_dataset": d, "force": b}}. Everything is validated BEFORE anything changes, against the stages
+    // this same request selects, so one request can load a dark, switch the flags AND select dark_blr, or select raw AND switch the flags
+    // off. A flag cannot be switched off while the burst writer / live view will still use a stage that needs it. Flags that are being
+    // switched OFF are applied last (after the stage blocks), flags switched ON first.
     if (request["processor"]) {
       const auto node = request["processor"];
       const auto state = pipeline_->processor_state();
       const bool want_dark = node["subtract_dark_frame"].as<bool>(state.subtract_dark);
       const bool want_blr = node["apply_blr_correction"].as<bool>(state.apply_blr);
+      const bool changes_dark_or_flags = want_dark != state.subtract_dark || want_blr != state.apply_blr || node["dark_frame_path"];
       ProcessorConfig wanted = parse_processor_cfg(effective_root_, YAML::Node());
       wanted.subtract_dark_frame = want_dark;
       wanted.apply_blr_correction = want_blr;
       const auto burst_state = pipeline_->burst_runtime_state();
-      if (burst_state.capability_enabled) {
-        validate_processing_stage(burst_state.config.stage, wanted, burst_state.config.threshold, "burst_writer");
-      }
       const auto thinned_state = pipeline_->thinned_runtime_state();
+      if (changes_dark_or_flags && burst_state.capability_enabled && (burst_state.armed || burst_state.busy)) {
+        throw std::runtime_error(
+            "dark/BLR settings cannot change while the burst writer is armed or writing (a capture would mix settings): disarm it first");
+      }
+      const auto target_stage = [&](const char* key, stem::ProcessingStage current) {
+        return request[key] && request[key]["processing_stage"]
+                   ? stem::parse_processing_stage(request[key]["processing_stage"].as<std::string>())
+                   : current;
+      };
+      if (burst_state.capability_enabled) {
+        validate_processing_stage(target_stage("burst_writer", burst_state.config.stage), wanted,
+                                  burst_state.config.threshold, "burst_writer");
+      }
       if (thinned_state.capability_enabled) {
-        validate_processing_stage(thinned_state.config.stage, wanted, thinned_state.config.threshold, "thinned_stream");
+        validate_processing_stage(target_stage("thinned_stream", thinned_state.config.stage), wanted,
+                                  thinned_state.config.threshold, "thinned_stream");
       }
       std::string dark_path, dark_dataset;
       if (node["dark_frame_path"]) {
         dark_path = node["dark_frame_path"].as<std::string>();
         dark_dataset = node["dark_frame_dataset"].as<std::string>(wanted.dark_frame_dataset);
-        pipeline_->load_dark(dark_path, dark_dataset);  // throws (nothing changed) if the file is unusable
+        // throws (nothing changed) if the file is unusable, was taken with another sensor map (unless "force"), or the valid-pixel mask is on
+        pipeline_->load_dark(dark_path, dark_dataset, node["force"].as<bool>(false));
       }
-      pipeline_->set_processor_flags(want_dark, want_blr);
-      for (auto* root : {&effective_root_, &pending_root_}) {
-        (*root)["processor"]["subtract_dark_frame"] = want_dark;
-        (*root)["processor"]["apply_blr_correction"] = want_blr;
-        if (!dark_path.empty()) {
-          (*root)["processor"]["dark_frame_path"] = dark_path;
-          (*root)["processor"]["dark_frame_dataset"] = dark_dataset;
+      const auto apply_flags = [this, want_dark, want_blr, dark_path, dark_dataset]() {
+        pipeline_->set_processor_flags(want_dark, want_blr);
+        const bool dark_is_loaded = pipeline_->processor_state().dark_loaded;
+        for (auto* root : {&effective_root_, &pending_root_}) {
+          (*root)["processor"]["subtract_dark_frame"] = want_dark;
+          (*root)["processor"]["apply_blr_correction"] = want_blr;
+          if (!dark_path.empty()) {
+            (*root)["processor"]["dark_frame_path"] = dark_path;
+            (*root)["processor"]["dark_frame_dataset"] = dark_dataset;
+          } else if (!dark_is_loaded) {
+            // No real dark was ever loaded: the running dark is all zeros. Persist exactly that (an empty path = the zero dark at the
+            // next start), not a stale path from the YAML that a restart would then start subtracting for real.
+            (*root)["processor"]["dark_frame_path"] = "";
+          }
         }
+      };
+      const bool turning_off = (state.subtract_dark && !want_dark) || (state.apply_blr && !want_blr);
+      if (turning_off) {
+        deferred_processor_apply = apply_flags;
+      } else {
+        apply_flags();
       }
     }
     if (request["thinned_stream"]) {
@@ -2249,6 +2376,7 @@ class RuntimeController {
       effective_root_["burst_writer"]["start_armed"] = updated.armed;
       pending_root_["burst_writer"]["start_armed"] = updated.armed;
     }
+    if (deferred_processor_apply) { deferred_processor_apply(); }
   }
 
   static void write_thinned_runtime(YAML::Node root,
@@ -2342,7 +2470,8 @@ class RuntimeController {
          << ",\"apply_blr_correction\":" << (s.apply_blr ? "true" : "false")
          << ",\"dark_loaded\":" << (s.dark_loaded ? "true" : "false")
          << ",\"dark_path\":\"" << control_json_escape(s.dark_path) << "\""
-         << ",\"dark_loaded_unix\":" << s.dark_loaded_unix << "}";
+         << ",\"dark_loaded_unix\":" << s.dark_loaded_unix
+         << ",\"dark_remap_warning\":\"" << control_json_escape(s.dark_remap_warning) << "\"}";
     return json.str();
   }
 
@@ -4029,6 +4158,7 @@ int main(int argc, char** argv) {
     }
 
     std::vector<StemRxConfig> cfgs = parse_stem_rx_cfgs(root);
+    stem::set_sensor_remap_description(cfgs.front().sensor_remap_description_json);
     const stem::BurstWriterConfig burst_writer = parse_burst_writer_cfg(root);
     const stem::ThinnedStreamConfig thinned_stream =
         parse_thinned_stream_cfg(root);
@@ -4090,7 +4220,8 @@ int main(int argc, char** argv) {
         stem::decoded_sample_type(cfgs.front().sample_encoding),
         cfgs.front().frame_row_flips(),
         cfgs.front().sensor_remap_masks_native ? cfgs.front().sensor_remap
-                                               : nullptr);
+                                               : nullptr,
+        cfgs.front().sensor_remap ? cfgs.front().sensor_remap->name : std::string("none"));
     if (pipeline->errors() > 0) { return 1; }
 
     if (source == "network" && daqiri::daqiri_init(argv[1]) != daqiri::Status::SUCCESS) {

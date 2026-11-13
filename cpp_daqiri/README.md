@@ -1372,7 +1372,7 @@ the GUI applies no map. Selected at start-up in the supervisor YAML:
 sensor_remap:
   map: none            # none | 10c-site1-H5 (installation site) | 10c (LBNL)
   file: /data/darks/sensor_remaps.json
-  masks_native: true   # bad-pixel / valid-pixel mask files are in native column order and are remapped when loaded
+  masks_native: true   # the bad-pixel candidate mask file is in native column order and is remapped when loaded
 ```
 
 * Tables: `configs/sensor_remaps.json`, generated from `gui/sensor_column_map.json` by `scripts/make_receiver_remap.py`
@@ -1380,7 +1380,7 @@ sensor_remap:
 * The four ZLP read passes stay side by side (columns 0-767, each permuted like the 192-column GUI block); the core is columns 768-3839. Frames
   stay 1024 x 3840; the GUI averages the ZLP passes for display.
 * The 16-column (core) and 4-column (ZLP) BLR groups stay aligned groups after the remap, so the BLR kernel is unchanged.
-* The dark frame is NOT converted: retake it after changing the map (burst files and the state carry `sensor_remap` name + hash).
+* The dark frame and the valid-pixel mask stored in it are NOT converted: retake the dark after changing the map (burst files and the state carry `sensor_remap` name + hash; the dark records its map in `dark_meta_json`, a runtime load of a dark taken with another map is refused unless `force`).
 * GUI: Apply on restart tab -> Sensor map; it only offers maps the receiver lists (`state.sensor_remap.available`).
 * Tests: `tests/test_sensor_remap.py` (tables == GUI map, groups, C++ helper), `tests/test_sample_kernels.py` (emulated gather == NumPy).
 
@@ -1410,3 +1410,7 @@ subtract_dark_frame, apply_blr_correction, dark_loaded, dark_path, dark_loaded_u
 is stable, so runtime changes also survive restarts. GUI: Runtime tab -> Processing; with float mode Take dark / Align frames / Full bring-up no
 longer restart the receiver for the burst type, and a dark is loaded without a restart. Costs: float32 slot buffers (2 GB per 128-frame slot)
 and one float pass per bucket. Enable with `windows_tools/igx_floatmode_on.bat` (off: `igx_floatmode_off.bat`).
+
+Runtime dark/BLR changes are refused while the burst writer is armed or writing (a capture would mix settings), and every burst file
+carries a `processing_state` attribute (dark/BLR flags, dark file). The supervisor probes the child itself every 3 s (so the last-good
+promotion and the saving of runtime settings do not depend on a connected GUI), and never saves `burst_writer.start_armed: true`.

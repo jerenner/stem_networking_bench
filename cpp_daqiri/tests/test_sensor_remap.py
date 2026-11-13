@@ -81,12 +81,17 @@ class SensorRemapTest(unittest.TestCase):
 #include <cstdint>
 #include <vector>
 #include "stem_sensor_remap.h"
-int main(int, char** argv) {
+int main(int argc, char** argv) {
+  if (argc < 5) return 9;
   stem::SensorRemap r; r.name = "t"; r.col.resize(3840); r.vflip.resize(3840);
   FILE* in = std::fopen(argv[1], "rb");
   if (std::fread(r.col.data(), 2, 3840, in) != 3840 || std::fread(r.vflip.data(), 1, 3840, in) != 3840) return 2;
   std::fclose(in);
   r.validate();
+  if (argv[4][0] == 'b') {  // negative case: swap two columns of different core groups -> must be rejected
+    std::swap(r.col[800], r.col[900]);
+    try { r.validate(); return 5; } catch (const std::exception&) { std::puts("REJECTED"); return 0; }
+  }
   std::printf("%016llx\n", (unsigned long long)stem::SensorRemap::compute_hash(r.col, r.vflip));
   std::vector<int16_t> a(1024 * 3840), b(a.size());
   in = std::fopen(argv[2], "rb");
@@ -105,11 +110,14 @@ int main(int, char** argv) {
             frame.tofile(tmp / "in.bin")
             subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "common"),
                             str(tmp / "t.cpp"), "-o", str(tmp / "t")], check=True)
-            result = subprocess.run([str(tmp / "t"), str(tmp / "tables.bin"), str(tmp / "in.bin"), str(tmp / "out.bin")],
+            result = subprocess.run([str(tmp / "t"), str(tmp / "tables.bin"), str(tmp / "in.bin"), str(tmp / "out.bin"), "good"],
                                     check=True, capture_output=True, text=True)
             self.assertEqual(result.stdout.strip(), f"{mrr.fnv1a64(col, vflip):016x}")
             out = np.fromfile(tmp / "out.bin", dtype="<i2").reshape(1024, 3840)
             self.assertTrue(np.array_equal(out, mrr.apply_remap(frame, col, vflip)))
+            bad = subprocess.run([str(tmp / "t"), str(tmp / "tables.bin"), str(tmp / "in.bin"), str(tmp / "out2.bin"), "bad"],
+                                 check=True, capture_output=True, text=True)
+            self.assertEqual(bad.stdout.strip(), "REJECTED")
 
     def test_generated_file_is_current(self):
         path = ROOT / "configs" / "sensor_remaps.json"

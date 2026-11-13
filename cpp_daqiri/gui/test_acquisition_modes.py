@@ -75,5 +75,15 @@ class ArmedTest(unittest.TestCase):
         self.assertTrue(any("disarmed" in c for c in p["changes"]))
 
 
+class FlagsWhileArmedTest(unittest.TestCase):
+    def test_flag_change_while_armed_disarms_first(self):
+        p = am.plan(state(armed=True, filt=True, burst="raw_filtered", thin="raw_filtered"), "dark_acquisition")
+        self.assertTrue(p["noop"])  # same mode: nothing to do
+        s = state(armed=True, filt=True, dark=True, burst="raw_filtered", thin="raw_filtered")
+        p = am.plan(s, "dark_acquisition")   # only the dark flag changes
+        self.assertEqual(p["requests"][0], {"command": "set_runtime", "burst_writer": {"action": "disarm"}})
+        self.assertEqual(set(p["requests"][-1]) - {"command"}, {"processor"})
+
+
 if __name__ == "__main__":
     unittest.main()

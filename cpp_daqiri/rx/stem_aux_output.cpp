@@ -182,6 +182,21 @@ std::string sensor_remap_description() {
   return g_sensor_remap_description;
 }
 
+namespace {
+std::mutex g_processing_state_mutex;
+std::string g_processing_state = "{}";
+}  // namespace
+
+void set_processing_state_description(const std::string& json) {
+  std::lock_guard<std::mutex> lock(g_processing_state_mutex);
+  g_processing_state = json;
+}
+
+std::string processing_state_description() {
+  std::lock_guard<std::mutex> lock(g_processing_state_mutex);
+  return g_processing_state;
+}
+
 // ---------------------------------------------------------------------------
 // Controlled burst capture.
 // ---------------------------------------------------------------------------
@@ -506,6 +521,7 @@ struct BurstWriter::Impl {
     write_string_attribute(dataset, "bad_pixel_filter",
                            bad_pixel_filter_description());
     write_string_attribute(dataset, "sensor_remap", sensor_remap_description());
+    write_string_attribute(dataset, "processing_state", processing_state_description());
     write_string_attribute(dataset, "interface_name", first.interface_name);
     write_string_attribute(dataset, "assembly_mode",
                            first.assembly_mode());
@@ -1133,6 +1149,7 @@ struct ThinnedStreamPublisher::Impl {
          << processing_stage_name(slot.runtime.stage)
          << "\",\"bad_pixel_filter\":" << bad_pixel_filter_description()
          << ",\"sensor_remap\":" << sensor_remap_description()
+         << ",\"processing_state\":" << processing_state_description()
          << ",\"dtype\":\"float32\",\"byte_order\":\"little\""
          << ",\"height\":" << height << ",\"width\":" << width
          << ",\"representative_frame_index\":"

@@ -115,8 +115,8 @@ def plan(state: dict, mode_name: str) -> dict:
         if flags_change and not needs_off:
             reqs.append({"command": "set_runtime", "processor": flags})
         disarmed = False
-        if now["burst_armed"] and (want["disarm"] or "burst_writer" in stage_update):
-            # the receiver changes the burst stage only while the burst writer is idle
+        if now["burst_armed"] and (want["disarm"] or "burst_writer" in stage_update or flags_change):
+            # the receiver changes the burst stage, and the dark/BLR flags, only while the burst writer is idle
             reqs.append({"command": "set_runtime", "burst_writer": {"action": "disarm"}})
             disarmed = True
         if stage_update:

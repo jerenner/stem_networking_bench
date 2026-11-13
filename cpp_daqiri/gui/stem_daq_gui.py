@@ -2041,9 +2041,11 @@ class MainWindow(QtWidgets.QMainWindow):
         age = ""
         if info.get("dark_loaded_unix"):
             age = " (loaded " + time.strftime("%H:%M:%S", time.localtime(info["dark_loaded_unix"])) + ")"
+        warning = info.get("dark_remap_warning")
         self.proc_status.setText(
             f"dark subtraction {'ON' if info.get('subtract_dark_frame') else 'off'}, "
             f"BLR {'ON' if info.get('apply_blr_correction') else 'off'}  |  dark: {dark}{age}"
+            + (f"\nWARNING: {warning}" if warning else "")
         )
 
     def update_bad_pixel_status(self, state: dict) -> None:
@@ -2326,7 +2328,8 @@ class MainWindow(QtWidgets.QMainWindow):
         processor = {"subtract_dark_frame": True, "dark_frame_path": path, "dark_frame_dataset": "/processed"}
         job["runtime"] = self.runtime_flags_available()
         if job["runtime"]:
-            self.send_control("dark_stage", {"command": "set_runtime", "processor": processor})
+            self._last_dark_request = {"command": "set_runtime", "processor": processor}
+            self.send_control("dark_stage", self._last_dark_request)
         else:
             self.send_control("dark_stage", {"command": "stage_restart", "updates": {"processor": processor}})
 
@@ -3450,6 +3453,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.control_poll_pending = False
         if tag == "apply_mode" and not response.get("ok"):
             self._mode_queue = []  # a refused step ends the switch; the generic dialog below shows the receiver's reason
+        if tag == "dark_stage" and not response.get("ok") and '"force": true' in str(response.get("error", "")) \
+                and getattr(self, "_last_dark_request", None):
+            answer = QtWidgets.QMessageBox.question(
+                self, "Load dark anyway?",
+                f"The receiver refused this dark:\n\n{response.get('error')}\n\nLoad it anyway? (Its pixel order will not match the data.)")
+            if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+                forced = {"command": "set_runtime", "processor": {**self._last_dark_request["processor"], "force": True}}
+                self._last_dark_request = forced
+                self.send_control("dark_stage", forced)
+                return
         if tag.startswith("dark_") and not response.get("ok"):
             self._dark_finish(f"Failed: RX rejected {tag}: {response.get('error')}", error=True)
         if not response.get("ok"):

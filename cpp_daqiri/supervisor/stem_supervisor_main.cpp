@@ -358,6 +358,25 @@ class PersistentSupervisor {
     }
   }
 
+  // Called from the main loop every ~100 ms (no lock held). Without a connected GUI nobody polls get_state, so a launch would never
+  // become "stable" (never promoted to last good) and runtime settings would never be saved. Probe the child every few seconds.
+  void probe_child() {
+    const double now = now_seconds();
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (child_pid_ <= 0 || manual_reap_ || (lifecycle_ != "starting" && lifecycle_ != "running")) { return; }
+      if (now - last_probe_ < 3.0) { return; }
+      last_probe_ = now;
+    }
+    try {
+      const std::string response = forward_to_endpoint(child_endpoint_, "{\"command\":\"get_state\"}", 800);
+      std::lock_guard<std::mutex> lock(mu_);
+      if (child_pid_ > 0) { note_child_alive_locked(response); }
+    } catch (const std::exception&) {
+      // still starting or busy: the next probe tries again
+    }
+  }
+
   void launch_scheduled_restart() {
     std::lock_guard<std::mutex> lock(mu_);
     if (!restart_scheduled_ || child_pid_ > 0 ||
@@ -791,6 +810,14 @@ class PersistentSupervisor {
     }
   }
 
+  // The child answered get_state: it is up. Shared by client requests and the supervisor's own probe.
+  void note_child_alive_locked(const std::string& response) {
+    cache_if_state_locked(response);
+    if (lifecycle_ == "starting") { lifecycle_ = "running"; }
+    if (guard_.on_alive(now_seconds())) { promote_last_good_locked(); }
+    save_runtime_settings_locked(response);
+  }
+
   // Runtime changes (dark/BLR flags, a loaded dark, filter, stages ...) are not part of the launch config. While the child is
   // proven, keep the saved "last good" file equal to the child's own effective_config (throttled, only when it changed), so
   // a container restart or a rollback brings back what the operator was actually running.
@@ -807,7 +834,11 @@ class PersistentSupervisor {
       emitter << effective;
       const std::string serialized = emitter.c_str();
       if (serialized == last_runtime_saved_) { return; }
-      write_yaml_atomic(effective, last_good_config_);
+      YAML::Node to_save = YAML::Clone(effective);
+      if (to_save["burst_writer"] && to_save["burst_writer"].IsMap()) {
+        to_save["burst_writer"]["start_armed"] = false;  // a restart/rollback must never come up armed and capturing
+      }
+      write_yaml_atomic(to_save, last_good_config_);
       last_runtime_saved_ = serialized;
     } catch (const std::exception& error) {
       std::cerr << "DAQ supervisor: cannot save runtime settings: " << error.what() << "\n";
@@ -826,6 +857,15 @@ class PersistentSupervisor {
           std::filesystem::is_regular_file(candidate_snapshot_)) {
         std::filesystem::copy_file(candidate_snapshot_, last_good_config_,
                                    std::filesystem::copy_options::overwrite_existing);
+        try {  // never persist an armed burst writer (see save_runtime_settings_locked)
+          YAML::Node saved = YAML::LoadFile(last_good_config_);
+          if (saved["burst_writer"] && saved["burst_writer"].IsMap()) {
+            saved["burst_writer"]["start_armed"] = false;
+            write_yaml_atomic(saved, last_good_config_);
+          }
+        } catch (const std::exception&) {
+          // the plain copy stays
+        }
         rolled_back_ = false;
         restored_pending_ = false;
       }
@@ -875,16 +915,21 @@ class PersistentSupervisor {
     lifecycle_ = "starting";
     last_error_.clear();
     // Remember exactly what this child was started with: it becomes the "last good" config once it has run stably.
-    try {
-      candidate_snapshot_ = last_good_config_ + ".candidate";
-      if (config != last_good_config_) {
-        std::filesystem::copy_file(config, candidate_snapshot_,
+    // ALWAYS decide the snapshot for THIS launch: a launch from the last good file itself (rollback, or a stop/start after one) has
+    // nothing to promote, and a failed copy must not leave the previous candidate behind to be promoted by mistake.
+    const bool from_last_good = (config == last_good_config_);
+    candidate_snapshot_.clear();
+    if (!from_last_good) {
+      try {
+        const std::string snapshot = last_good_config_ + ".candidate";
+        std::filesystem::copy_file(config, snapshot,
                                    std::filesystem::copy_options::overwrite_existing);
+        candidate_snapshot_ = snapshot;
+      } catch (const std::exception& error) {
+        std::cerr << "DAQ supervisor: cannot snapshot " << config << ": " << error.what() << "\n";
       }
-    } catch (const std::exception& error) {
-      std::cerr << "DAQ supervisor: cannot snapshot " << config << ": " << error.what() << "\n";
     }
-    guard_.on_launch(launch_is_rollback_, now_seconds());
+    guard_.on_launch(launch_is_rollback_ || from_last_good, now_seconds());
     launch_is_rollback_ = false;
     restored_launch_ = restored_pending_ && config == child_config_;
     std::cerr << "DAQ supervisor started RX pid " << child_pid_ << " using "
@@ -959,10 +1004,7 @@ class PersistentSupervisor {
       const std::string response = forward_to_child(
           "{\"command\":\"get_state\"}", 1200);
       std::lock_guard<std::mutex> lock(mu_);
-      cache_if_state_locked(response);
-      if (lifecycle_ == "starting") { lifecycle_ = "running"; }
-      if (guard_.on_alive(now_seconds())) { promote_last_good_locked(); }
-      save_runtime_settings_locked(response);
+      note_child_alive_locked(response);
       return decorate_state_locked(response, message);
     } catch (...) {
       std::lock_guard<std::mutex> lock(mu_);
@@ -1070,6 +1112,7 @@ class PersistentSupervisor {
   std::string candidate_snapshot_;
   stem::RestartGuard guard_;
   bool launch_is_rollback_ = false;
+  double last_probe_ = -100.0;
   double last_runtime_save_ = -100.0;
   std::string last_runtime_saved_;
   bool restored_pending_ = false;   // settings were restored from the saved file at container start and are not proven yet
@@ -1106,6 +1149,7 @@ int main(int argc, char** argv) {
               << "\n";
     while (!g_stop) {
       supervisor.poll();
+      supervisor.probe_child();
       supervisor.launch_scheduled_restart();
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

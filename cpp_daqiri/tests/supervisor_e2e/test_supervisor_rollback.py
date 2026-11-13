@@ -138,6 +138,42 @@ class RollbackTest(unittest.TestCase):
         self.assertTrue(saved["processor"]["apply_blr_correction"])
         self.assertTrue(saved["processor"]["subtract_dark_frame"])
 
+    def test_stop_start_after_rollback_never_promotes_the_failed_config(self):
+        self.stable()
+        call(self.public, {"command": "stage_restart", "updates": {"fake": {"fail_on_start": True}, "processor": {"apply_blr_correction": True}}})
+        call(self.public, {"command": "restart"})
+        self.wait_for(lambda s: s["supervisor"]["restart_guard"]["failure_id"] >= 1 and s["supervisor"]["state"] == "running",
+                      what="rollback")
+        call(self.public, {"command": "stop_acquisition"})
+        self.wait_for(lambda s: s["supervisor"]["state"] == "stopped", what="stopped")
+        call(self.public, {"command": "start_acquisition"})
+        self.wait_for(lambda s: s["supervisor"]["state"] == "running", what="running again")
+        time.sleep(4)  # well past the 1 s stability window, with probes and polls
+        self.state()
+        saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
+        self.assertFalse(saved["processor"]["apply_blr_correction"])
+        self.assertFalse(saved.get("fake", {}).get("fail_on_start", False))
+
+    def test_unpolled_launch_still_becomes_last_good(self):
+        # nobody calls get_state: the supervisor's own probe must promote the launch
+        end = time.time() + 15
+        while time.time() < end and not (self.tmp / "last_good.yaml").exists():
+            time.sleep(0.5)
+        self.assertTrue((self.tmp / "last_good.yaml").exists())
+
+    def test_armed_burst_writer_is_never_saved_as_start_armed(self):
+        self.stable()
+        call(self.public, {"command": "set_runtime", "burst_writer": {"start_armed": True}, "processor": {"subtract_dark_frame": True}})
+        end = time.time() + 15
+        saved = {}
+        while time.time() < end:
+            saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
+            if saved.get("processor", {}).get("subtract_dark_frame"):
+                break
+            time.sleep(0.5)
+        self.assertTrue(saved["processor"]["subtract_dark_frame"])
+        self.assertFalse(saved["burst_writer"]["start_armed"])
+
     def test_last_good_file_holds_the_working_settings(self):
         self.stable()
         saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
@@ -160,6 +196,9 @@ class RestoreTest(RollbackTest):
     test_good_restart_is_not_rolled_back = None
     test_last_good_file_holds_the_working_settings = None
     test_runtime_changes_are_saved = None
+    test_stop_start_after_rollback_never_promotes_the_failed_config = None
+    test_unpolled_launch_still_becomes_last_good = None
+    test_armed_burst_writer_is_never_saved_as_start_armed = None
 
 
 class RestoreNewerBaseTest(RollbackTest):
@@ -176,6 +215,9 @@ class RestoreNewerBaseTest(RollbackTest):
     test_good_restart_is_not_rolled_back = None
     test_last_good_file_holds_the_working_settings = None
     test_runtime_changes_are_saved = None
+    test_stop_start_after_rollback_never_promotes_the_failed_config = None
+    test_unpolled_launch_still_becomes_last_good = None
+    test_armed_burst_writer_is_never_saved_as_start_armed = None
 
 
 class RestoreFreshTest(RestoreTest):

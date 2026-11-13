@@ -50,6 +50,11 @@ std::string bad_pixel_filter_description();
 void set_sensor_remap_description(const std::string& json);
 std::string sensor_remap_description();
 
+// One-line JSON of the dark / BLR state (subtract_dark_frame, apply_blr_correction, dark file ...). Written as the "processing_state"
+// attribute of every burst file and into the thinned-stream metadata, so a corrected/thresholded file can be interpreted afterwards.
+void set_processing_state_description(const std::string& json);
+std::string processing_state_description();
+
 struct ThresholdConfig {
   float zlp = 0.0f;
   float core_loss = 0.0f;
