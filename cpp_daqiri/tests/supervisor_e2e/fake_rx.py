@@ -46,6 +46,11 @@ while True:
     if command == "stage_restart":
         merge(pending, request["updates"])
         sock.send_string(state())
+    elif command == "set_runtime":
+        update = {k: v for k, v in request.items() if k != "command"}
+        merge(cfg, update)
+        merge(pending, update)
+        sock.send_string(state())
     elif command == "restart":
         path = control["runtime_config_path"]
         with open(path, "w") as handle:

@@ -791,6 +791,29 @@ class PersistentSupervisor {
     }
   }
 
+  // Runtime changes (dark/BLR flags, a loaded dark, filter, stages ...) are not part of the launch config. While the child is
+  // proven, keep the saved "last good" file equal to the child's own effective_config (throttled, only when it changed), so
+  // a container restart or a rollback brings back what the operator was actually running.
+  void save_runtime_settings_locked(const std::string& response) {
+    if (!guard_.stable() || restored_pending_ || last_good_config_.empty()) { return; }
+    const double now = now_seconds();
+    if (now - last_runtime_save_ < 5.0) { return; }
+    last_runtime_save_ = now;
+    try {
+      const YAML::Node parsed = YAML::Load(response);
+      const YAML::Node effective = parsed["effective_config"];
+      if (!effective || !effective.IsMap()) { return; }
+      YAML::Emitter emitter;
+      emitter << effective;
+      const std::string serialized = emitter.c_str();
+      if (serialized == last_runtime_saved_) { return; }
+      write_yaml_atomic(effective, last_good_config_);
+      last_runtime_saved_ = serialized;
+    } catch (const std::exception& error) {
+      std::cerr << "DAQ supervisor: cannot save runtime settings: " << error.what() << "\n";
+    }
+  }
+
   static double now_seconds() {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -939,6 +962,7 @@ class PersistentSupervisor {
       cache_if_state_locked(response);
       if (lifecycle_ == "starting") { lifecycle_ = "running"; }
       if (guard_.on_alive(now_seconds())) { promote_last_good_locked(); }
+      save_runtime_settings_locked(response);
       return decorate_state_locked(response, message);
     } catch (...) {
       std::lock_guard<std::mutex> lock(mu_);
@@ -1046,6 +1070,8 @@ class PersistentSupervisor {
   std::string candidate_snapshot_;
   stem::RestartGuard guard_;
   bool launch_is_rollback_ = false;
+  double last_runtime_save_ = -100.0;
+  std::string last_runtime_saved_;
   bool restored_pending_ = false;   // settings were restored from the saved file at container start and are not proven yet
   bool restored_launch_ = false;    // the running child was started with them
   std::string restore_note_;

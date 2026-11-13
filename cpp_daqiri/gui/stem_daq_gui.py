@@ -964,6 +964,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bp_apply.clicked.connect(self.apply_bad_pixel)
         bp_form.addRow(self.bp_apply)
         layout.addWidget(bad_pixel)
+
+        processing = QtWidgets.QGroupBox("Processing (runtime, no restart)")
+        proc_form = QtWidgets.QFormLayout(processing)
+        self.proc_status = QtWidgets.QLabel("state not read yet")
+        self.proc_status.setWordWrap(True)
+        self.proc_status.setObjectName("subtitle")
+        proc_form.addRow(self.proc_status)
+        self.proc_dark = add_row(proc_form, "Subtract dark frame", QtWidgets.QCheckBox())
+        self.proc_dark.setToolTip("Subtract the loaded dark (an all-zero dark until one is loaded). Needed by the dark_subtracted and "
+                                  "dark_blr stages.")
+        self.proc_blr = add_row(proc_form, "Apply BLR correction", QtWidgets.QCheckBox())
+        self.proc_blr.setToolTip("Baseline restore from the BLR rows. Needed by the dark_blr stage.")
+        self.proc_apply = QtWidgets.QPushButton("Apply processing settings")
+        self.proc_apply.clicked.connect(self.apply_processing)
+        proc_form.addRow(self.proc_apply)
+        layout.addWidget(processing)
         self.bp_last = None  # (time, replaced, frames) of the previous state poll, for the replaced-per-frame rate
 
         thinned = QtWidgets.QGroupBox("Thinned visualization stream")
@@ -1568,6 +1584,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.lifecycle_request = (verb, time.monotonic())
             self.acquisition_state.set_state(f"{verb} REQUESTED", None)
             self.start_acquisition_button.setEnabled(False)
+        if tag in {"apply_thinned", "apply_burst"}:
+            self._last_stage_request = (tag, request)  # re-sent after the dark/BLR flags are switched on (see on_control_response)
         self.control_request.emit(tag, request)
 
     def poll_control(self, initial: bool = False) -> None:
@@ -1856,6 +1874,36 @@ class MainWindow(QtWidgets.QMainWindow):
         }
         self.send_control("apply_bad_pixel", request)
 
+    def runtime_flags_available(self, state: dict | None = None) -> bool:
+        """True when the receiver was started with processor.always_float: dark/BLR/dark loading/burst type switch without a restart."""
+        state = getattr(self, "last_state", None) if state is None else state
+        return bool(((state or {}).get("processor_state") or {}).get("runtime_switchable"))
+
+    def apply_processing(self) -> None:
+        self.send_control("apply_processing", {
+            "command": "set_runtime",
+            "processor": {"subtract_dark_frame": self.proc_dark.isChecked(), "apply_blr_correction": self.proc_blr.isChecked()},
+        })
+
+    def update_processing_status(self, state: dict) -> None:
+        info = state.get("processor_state") or {}
+        available = bool(info.get("runtime_switchable"))
+        for widget in (self.proc_dark, self.proc_blr, self.proc_apply):
+            widget.setEnabled(available)
+        if not available:
+            self.proc_status.setText(
+                "Fixed at receiver start (processor.always_float is off): change these on the Apply on restart tab (restart needed)."
+            )
+            return
+        dark = info.get("dark_path") or "none (all zeros)"
+        age = ""
+        if info.get("dark_loaded_unix"):
+            age = " (loaded " + time.strftime("%H:%M:%S", time.localtime(info["dark_loaded_unix"])) + ")"
+        self.proc_status.setText(
+            f"dark subtraction {'ON' if info.get('subtract_dark_frame') else 'off'}, "
+            f"BLR {'ON' if info.get('apply_blr_correction') else 'off'}  |  dark: {dark}{age}"
+        )
+
     def update_bad_pixel_status(self, state: dict) -> None:
         """Called on every state poll: status line, widget availability, and the raw_filtered stage entries."""
         info = state.get("bad_pixel_filter") or {}
@@ -2096,19 +2144,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_dark_warning()
         self.dark_button.setEnabled(False)
         self._dark_status(f"Loading {path}")
-        self.send_control(
-            "dark_stage",
-            {
-                "command": "stage_restart",
-                "updates": {
-                    "processor": {
-                        "subtract_dark_frame": True,
-                        "dark_frame_path": path,
-                        "dark_frame_dataset": "/processed",
-                    }
-                },
-            },
-        )
+        self._send_dark_load(path, self.dark_job)
+
+    def _send_dark_load(self, path: str, job: dict) -> None:
+        """Load a dark into the receiver: at runtime (no restart) when the receiver allows it, else stage it for a restart."""
+        processor = {"subtract_dark_frame": True, "dark_frame_path": path, "dark_frame_dataset": "/processed"}
+        job["runtime"] = self.runtime_flags_available()
+        if job["runtime"]:
+            self.send_control("dark_stage", {"command": "set_runtime", "processor": processor})
+        else:
+            self.send_control("dark_stage", {"command": "stage_restart", "updates": {"processor": processor}})
 
     def _dark_status(self, text: str, error: bool = False) -> None:
         self.dark_status.setText(text)
@@ -2142,6 +2187,9 @@ class MainWindow(QtWidgets.QMainWindow):
             on = processor.get("subtract_dark_frame", False)
             self.dark_active.setText(f"{path} ({'subtracting' if on else 'NOT subtracting'})")
         job = self.dark_job
+        if tag == "dark_stage" and job is not None and job["stage"] == "loading" and job.get("runtime"):
+            self._dark_finish(f"Loaded {job['container_path']} (no restart); dark subtraction is ON")
+            return
         if tag == "dark_stage" and job is not None and job["stage"] == "loading":
             self.send_control("restart", {"command": "restart"})
             self._dark_finish(
@@ -2220,19 +2268,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         job["stage"] = "loading"
         self._dark_status(f"Loading:\n{summary}")
-        self.send_control(
-            "dark_stage",
-            {
-                "command": "stage_restart",
-                "updates": {
-                    "processor": {
-                        "subtract_dark_frame": True,
-                        "dark_frame_path": result["container_path"],
-                        "dark_frame_dataset": "/processed",
-                    }
-                },
-            },
-        )
+        self._send_dark_load(result["container_path"], job)
 
     CAMERA_LABELS = {"camera.power_up": "CAMERA POWER UP", "detector.resync": "ADC RESYNC",
                      "camera.power_down": "CAMERA POWER DOWN"}
@@ -2268,6 +2304,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _burst_is_float(self) -> bool:
         """True when the receiver was started with a float burst stage: raw bursts (Align frames, Take dark) are then
         refused until the receiver is restarted with the stage set to raw."""
+        if self.runtime_flags_available():
+            return False  # processor.always_float + burst_writer.any_stage: the stage (and file type) switches at runtime
         burst = (getattr(self, "last_state", None) or {}).get("burst_writer") or {}
         return bool(burst.get("output_float32"))
 
@@ -3235,6 +3273,18 @@ class MainWindow(QtWidgets.QMainWindow):
                 # Avoid opening a fresh SSH forwarding channel every second
                 # while the DAQ control endpoint is not listening.
                 self.next_control_poll_at = time.monotonic() + 5.0
+            needed = receiver_ops.flags_needed_for_stage_error(response.get("error", ""))
+            last = getattr(self, "_last_stage_request", None)
+            if needed and last and last[0] == tag and self.runtime_flags_available():
+                names = " and ".join({"subtract_dark_frame": "dark subtraction", "apply_blr_correction": "BLR correction"}[k] for k in needed)
+                answer = QtWidgets.QMessageBox.question(
+                    self, "Switch on " + names + "?",
+                    f"The receiver refused this stage: {response.get('error')}\n\nSwitch on {names} now (no restart) and apply the stage again?",
+                )
+                if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+                    self.send_control("apply_processing", {"command": "set_runtime", "processor": needed})
+                    self.send_control(tag, last[1])
+                return
             if tag not in {"initial", "poll"}:
                 QtWidgets.QMessageBox.warning(
                     self, "DAQ control rejected", response.get("error", "Unknown error")
@@ -3374,6 +3424,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.burst_state.setToolTip("Burst capability is allocated but not armed.")
         self.burst_state.set_state(burst_label, burst_good)
         self.update_bad_pixel_status(state)
+        self.update_processing_status(state)
         for button in self.burst_live_buttons:
             button.setEnabled(burst_available and running)
             if not running:
@@ -3414,6 +3465,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.restart_baseline = None
 
     def _populate_controls(self, state: dict, burst: dict, thinned: dict) -> None:
+        ps = state.get("processor_state") or {}
+        self.proc_dark.setChecked(bool(ps.get("subtract_dark_frame", False)))
+        self.proc_blr.setChecked(bool(ps.get("apply_blr_correction", False)))
         bp = state.get("bad_pixel_filter") or {}
         self.bp_enable.setChecked(bool(bp.get("enabled", False)))
         self.bp_threshold.setValue(int(bp.get("threshold", 64)))

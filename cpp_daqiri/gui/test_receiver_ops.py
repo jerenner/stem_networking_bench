@@ -231,5 +231,19 @@ class RestartGuardNoticeTest(unittest.TestCase):
         self.assertEqual(ro.restart_guard_notice({"failure_id": 4, "rolled_back": True}, 4), (4, None))
 
 
+class FlagsNeededTest(unittest.TestCase):
+    def test_dark_blr_needs_both(self):
+        err = "burst_writer.processing_stage=dark_blr requires dark subtraction and BLR correction"
+        self.assertEqual(ro.flags_needed_for_stage_error(err), {"subtract_dark_frame": True, "apply_blr_correction": True})
+
+    def test_dark_subtracted_needs_dark(self):
+        err = "thinned_stream.processing_stage=dark_subtracted requires processor.subtract_dark_frame=true"
+        self.assertEqual(ro.flags_needed_for_stage_error(err), {"subtract_dark_frame": True})
+
+    def test_other_errors_are_not_offered_a_flag_switch(self):
+        self.assertIsNone(ro.flags_needed_for_stage_error("cannot disable the bad-pixel filter while a stage uses raw_filtered"))
+        self.assertIsNone(ro.flags_needed_for_stage_error(""))
+
+
 if __name__ == "__main__":
     unittest.main()

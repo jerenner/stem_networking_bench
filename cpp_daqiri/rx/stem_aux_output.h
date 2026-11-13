@@ -66,6 +66,10 @@ struct BurstWriterConfig {
   uint64_t capture_count = 1;
   bool rearm_after_write = true;
   bool strict_complete = true;
+  // Size the burst buffers for float32 and choose the file type PER CAPTURE from the stage (int16/raw type for raw and
+  // raw_filtered, float32 otherwise), so the stage can be switched between integer and float at runtime without a restart.
+  // Off = the old behaviour (type fixed at start by the start-up stage; a switch needs a restart).
+  bool any_stage = false;
   // Persistent next free {capture} number (shared by all receivers; never decreases). Empty = scan the folder only.
   std::string capture_counter_file = "/data/.stem_burst_counter";
   ThresholdConfig threshold;

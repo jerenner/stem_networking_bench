@@ -38,6 +38,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
+#include <ctime>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -88,6 +89,10 @@ struct WriterConfig {
 
 struct ProcessorConfig {
   bool noop = true;
+  // Always run the float32 processing path and keep the dark (zero-filled until one is loaded) and the BLR baseline buffers
+  // allocated, so subtract_dark_frame / apply_blr_correction can be switched and a dark loaded AT RUNTIME (set_runtime
+  // processor.*) without a restart. Costs GPU memory and one float pass per bucket. Off = the old start-up-only behaviour.
+  bool always_float = false;
   bool subtract_dark_frame = false;
   std::string dark_frame_path;
   std::string dark_frame_dataset = "/processed";
@@ -285,6 +290,7 @@ ProcessorConfig parse_processor_cfg(const YAML::Node& root,
   if (root["processor"]) {
     const auto p = root["processor"];
     cfg.noop = p["noop"].as<bool>(cfg.noop);
+    cfg.always_float = p["always_float"].as<bool>(cfg.always_float);
     cfg.subtract_dark_frame =
         p["subtract_dark_frame"].as<bool>(cfg.subtract_dark_frame);
     cfg.dark_frame_path =
@@ -380,6 +386,7 @@ stem::BurstWriterConfig parse_burst_writer_cfg(const YAML::Node& root) {
       node["rearm_after_write"].as<bool>(cfg.rearm_after_write);
   cfg.strict_complete =
       node["strict_complete"].as<bool>(cfg.strict_complete);
+  cfg.any_stage = node["any_stage"].as<bool>(cfg.any_stage);
   cfg.capture_counter_file = node["capture_counter_file"].as<std::string>(
       cfg.capture_counter_file);
   cfg.threshold = parse_threshold_cfg(node["threshold"]);
@@ -429,7 +436,7 @@ stem::ControlServerConfig parse_control_cfg(const YAML::Node& root) {
 }
 
 bool processor_produces_float(const ProcessorConfig& processor) {
-  return !processor.noop || processor.subtract_dark_frame ||
+  return processor.always_float || !processor.noop || processor.subtract_dark_frame ||
          processor.apply_valid_pixel_mask || processor.apply_blr_correction ||
          processor.apply_dynamic_half_column_mask;
 }
@@ -1267,8 +1274,21 @@ class FramePipeline {
       throw std::runtime_error(
           "processor.dynamic_mask_excluded_edge_rows leaves no imaging pixels");
     }
+    subtract_dark_rt_.store(processor_.subtract_dark_frame);
+    apply_blr_rt_.store(processor_.apply_blr_correction);
     try {
       load_correction_inputs();
+      if (processor_.always_float && gpu_dark_frame_ == nullptr) {
+        // No dark yet: an all-zero one, so the dark flag can be switched on at runtime (subtracting zeros = identity).
+        const uint64_t dark_values = static_cast<uint64_t>(height_) * width_;
+        STEM_CUDA_TRY(cudaMalloc(&gpu_dark_frame_, dark_values * sizeof(float)));
+        STEM_CUDA_TRY(cudaMemset(gpu_dark_frame_, 0, dark_values * sizeof(float)));
+      }
+      dark_active_.store(gpu_dark_frame_);
+      if (gpu_dark_frame_ != nullptr && processor_.subtract_dark_frame) {
+        dark_path_loaded_ = processor_.dark_frame_path;
+        dark_loaded_unix_.store(static_cast<int64_t>(std::time(nullptr)));
+      }
       load_bad_pixel_mask();
       if ((burst_writer.stage == stem::ProcessingStage::kRawFiltered ||
            thinned_stream.stage == stem::ProcessingStage::kRawFiltered) &&
@@ -1291,6 +1311,7 @@ class FramePipeline {
 
   ~FramePipeline() {
     if (gpu_dark_frame_) { cudaFree(gpu_dark_frame_); }
+    if (gpu_dark_alt_) { cudaFree(gpu_dark_alt_); }
     if (gpu_valid_mask_) { cudaFree(gpu_valid_mask_); }
     if (gpu_bad_pixel_mask_) { cudaFree(gpu_bad_pixel_mask_); }
     if (gpu_bad_pixel_replaced_) { cudaFree(gpu_bad_pixel_replaced_); }
@@ -1323,7 +1344,7 @@ class FramePipeline {
       STEM_CUDA_TRY(cudaMalloc(&slot->gpu_bad_bits,
                                slot->bad_bits_words * sizeof(uint32_t)));
     }
-    if (processor_.apply_blr_correction) {
+    if (processor_.apply_blr_correction || processor_.always_float) {
       const uint32_t blr_bins =
           processor_.blr_zlp_width / processor_.blr_zlp_group_columns +
           (width_ - processor_.blr_zlp_width) /
@@ -1339,6 +1360,11 @@ class FramePipeline {
                     cudaStream_t stream) {
     const uint32_t frames = metadata.frames;
     if (frames == 0) { return; }
+
+    // Runtime flags / dark are read ONCE per bucket so every kernel of this bucket sees the same configuration.
+    float* const dark_ptr = dark_active_.load();
+    const bool sub_dark = subtract_dark_rt_.load() && dark_ptr != nullptr;
+    const bool blr = apply_blr_rt_.load() && slot->gpu_blr_baseline != nullptr;
 
     auto burst_reservation = burst_writer_.reserve(metadata);
     auto thinned_reservation = thinned_stream_.reserve(metadata);
@@ -1371,7 +1397,7 @@ class FramePipeline {
       stem::visit_samples(input, input_type, [&](const auto* typed_input) {
         stem::stem_extract_representative_and_sum(
             typed_input,
-            subtract_dark ? gpu_dark_frame_ : nullptr,
+            subtract_dark ? dark_ptr : nullptr,
             publish_here && thinned_reservation->include_representative_frame
                 ? thinned_reservation->representative_device
                 : nullptr,
@@ -1440,7 +1466,7 @@ class FramePipeline {
         burst_reservation->stage == stem::ProcessingStage::kDarkSubtracted) {
       stem::visit_samples(original_input, raw_input_type_, [&](const auto* input) {
         stem::stem_correct_with_blr_and_mean(
-            input, gpu_dark_frame_, nullptr,
+            input, dark_ptr, nullptr,
             static_cast<float*>(burst_reservation->device_ptr), nullptr, frames,
             height_, width_, processor_.blr_zlp_width,
             processor_.blr_zlp_group_columns,
@@ -1457,9 +1483,8 @@ class FramePipeline {
                  raw_input_type_, true, false);
 
     if (produces_float()) {
-      const float* dark =
-          processor_.subtract_dark_frame ? gpu_dark_frame_ : nullptr;
-      if (processor_.apply_blr_correction) {
+      const float* dark = sub_dark ? dark_ptr : nullptr;
+      if (blr) {
         stem::visit_samples(original_input, raw_input_type_, [&](const auto* input) {
           stem::stem_compute_blr_baseline(
               input, dark, slot->gpu_blr_baseline, frames, height_,
@@ -1467,21 +1492,21 @@ class FramePipeline {
               processor_.blr_zlp_width,
               processor_.blr_zlp_group_columns,
               processor_.blr_core_group_columns,
-              processor_.subtract_dark_frame, stream);
+              sub_dark, stream);
         });
       }
 
       stem::visit_samples(original_input, raw_input_type_, [&](const auto* input) {
         stem::stem_correct_with_blr_and_mean(
             input, dark,
-            processor_.apply_blr_correction ? slot->gpu_blr_baseline : nullptr,
+            blr ? slot->gpu_blr_baseline : nullptr,
             slot->gpu_float,
             processor_.apply_dynamic_half_column_mask ? slot->gpu_batch_mean
                                                       : nullptr,
             frames, height_, width_, processor_.blr_zlp_width,
             processor_.blr_zlp_group_columns,
             processor_.blr_core_group_columns,
-            processor_.subtract_dark_frame, processor_.apply_blr_correction,
+            sub_dark, blr,
             processor_.apply_dynamic_half_column_mask, stream);
       });
 
@@ -1585,6 +1610,67 @@ class FramePipeline {
   }
   void configure_burst(const stem::BurstRuntimeConfig& config) {
     burst_writer_.configure(config);
+  }
+
+  // ---- runtime dark / BLR (needs processor.always_float) ----
+  struct ProcessorState {
+    bool always_float = false;
+    bool subtract_dark = false;
+    bool apply_blr = false;
+    bool dark_loaded = false;   // a real dark (file) is in use; false = all zeros
+    std::string dark_path;
+    int64_t dark_loaded_unix = 0;
+  };
+  ProcessorState processor_state() const {
+    ProcessorState state;
+    state.always_float = processor_.always_float;
+    state.subtract_dark = subtract_dark_rt_.load();
+    state.apply_blr = apply_blr_rt_.load();
+    std::lock_guard<std::mutex> lock(dark_mu_);
+    state.dark_path = dark_path_loaded_;
+    state.dark_loaded = !dark_path_loaded_.empty();
+    state.dark_loaded_unix = dark_loaded_unix_.load();
+    return state;
+  }
+  void set_processor_flags(bool subtract_dark, bool apply_blr) {
+    if (!processor_.always_float) {
+      throw std::runtime_error(
+          "runtime dark/BLR switching needs processor.always_float=true (start-up setting); stage it and restart");
+    }
+    subtract_dark_rt_.store(subtract_dark);
+    apply_blr_rt_.store(apply_blr);
+  }
+  // Load a dark frame from an HDF5 file while running. Double buffered: the new dark is copied into the buffer that is not in
+  // use and then published atomically, so no bucket ever sees a half-written dark.
+  void load_dark(const std::string& path, const std::string& dataset) {
+    if (!processor_.always_float) {
+      throw std::runtime_error(
+          "runtime dark loading needs processor.always_float=true (start-up setting); stage it and restart");
+    }
+#ifndef STEM_DAQIRI_HAVE_HDF5
+    (void)path; (void)dataset;
+    throw std::runtime_error("loading a dark needs HDF5 support, which this build lacks");
+#else
+    H5::Exception::dontPrint();
+    Hdf5FrameData dark;
+    try {
+      dark = read_single_frame_float_dataset(path, dataset);
+    } catch (const H5::Exception& e) {
+      throw std::runtime_error(std::string("cannot read the dark frame ") + path + ":" + dataset + ": " + e.getCDetailMsg());
+    }
+    validate_correction_shape(dark, "dark frame");
+    std::lock_guard<std::mutex> lock(dark_mu_);
+    const uint64_t pixels = static_cast<uint64_t>(height_) * width_;
+    if (gpu_dark_alt_ == nullptr) { STEM_CUDA_TRY(cudaMalloc(&gpu_dark_alt_, pixels * sizeof(float))); }
+    // Whatever last used the inactive buffer (an earlier dark) has long finished; make sure before overwriting it.
+    STEM_CUDA_TRY(cudaDeviceSynchronize());
+    STEM_CUDA_TRY(cudaMemcpy(gpu_dark_alt_, dark.pixels.data(), pixels * sizeof(float), cudaMemcpyHostToDevice));
+    std::swap(gpu_dark_frame_, gpu_dark_alt_);
+    dark_active_.store(gpu_dark_frame_);
+    dark_path_loaded_ = path;
+    dark_loaded_unix_.store(static_cast<int64_t>(std::time(nullptr)));
+    std::cout << "loaded dark frame at runtime " << path << ":" << dark.dataset_path << "\n";
+#endif
   }
   void arm_burst(uint64_t capture_index_base = 0) {
     burst_writer_.arm(capture_index_base);
@@ -1825,7 +1911,14 @@ class FramePipeline {
   // through the sensor remap when loaded (the dark is NOT transformed: it must
   // be taken with the same remap).
   std::shared_ptr<const stem::SensorRemap> native_mask_remap_;
-  float* gpu_dark_frame_ = nullptr;
+  float* gpu_dark_frame_ = nullptr;      // buffer holding the active dark (swapped with gpu_dark_alt_ on a runtime load)
+  float* gpu_dark_alt_ = nullptr;
+  std::atomic<float*> dark_active_{nullptr};
+  std::atomic<bool> subtract_dark_rt_{false};
+  std::atomic<bool> apply_blr_rt_{false};
+  mutable std::mutex dark_mu_;
+  std::string dark_path_loaded_;         // file of the dark in use ("" = zeros / none)
+  std::atomic<int64_t> dark_loaded_unix_{0};
   float* gpu_valid_mask_ = nullptr;
   uint8_t* gpu_bad_pixel_mask_ = nullptr;
   unsigned long long* gpu_bad_pixel_replaced_ = nullptr;
@@ -1996,6 +2089,41 @@ class RuntimeController {
         (*root)["bad_pixel_filter"]["enabled"] = enabled;
         (*root)["bad_pixel_filter"]["threshold"] = threshold;
         (*root)["bad_pixel_filter"]["radius"] = radius;
+      }
+    }
+    // Runtime dark / BLR (processor.always_float): {"processor": {"subtract_dark_frame": b, "apply_blr_correction": b,
+    // "dark_frame_path": p, "dark_frame_dataset": d}}. Handled before the stage blocks so one request can load a dark, switch the flags
+    // AND select dark_blr. A flag cannot be switched off while the burst writer / live view uses a stage that needs it.
+    if (request["processor"]) {
+      const auto node = request["processor"];
+      const auto state = pipeline_->processor_state();
+      const bool want_dark = node["subtract_dark_frame"].as<bool>(state.subtract_dark);
+      const bool want_blr = node["apply_blr_correction"].as<bool>(state.apply_blr);
+      ProcessorConfig wanted = parse_processor_cfg(effective_root_, YAML::Node());
+      wanted.subtract_dark_frame = want_dark;
+      wanted.apply_blr_correction = want_blr;
+      const auto burst_state = pipeline_->burst_runtime_state();
+      if (burst_state.capability_enabled) {
+        validate_processing_stage(burst_state.config.stage, wanted, burst_state.config.threshold, "burst_writer");
+      }
+      const auto thinned_state = pipeline_->thinned_runtime_state();
+      if (thinned_state.capability_enabled) {
+        validate_processing_stage(thinned_state.config.stage, wanted, thinned_state.config.threshold, "thinned_stream");
+      }
+      std::string dark_path, dark_dataset;
+      if (node["dark_frame_path"]) {
+        dark_path = node["dark_frame_path"].as<std::string>();
+        dark_dataset = node["dark_frame_dataset"].as<std::string>(wanted.dark_frame_dataset);
+        pipeline_->load_dark(dark_path, dark_dataset);  // throws (nothing changed) if the file is unusable
+      }
+      pipeline_->set_processor_flags(want_dark, want_blr);
+      for (auto* root : {&effective_root_, &pending_root_}) {
+        (*root)["processor"]["subtract_dark_frame"] = want_dark;
+        (*root)["processor"]["apply_blr_correction"] = want_blr;
+        if (!dark_path.empty()) {
+          (*root)["processor"]["dark_frame_path"] = dark_path;
+          (*root)["processor"]["dark_frame_dataset"] = dark_dataset;
+        }
       }
     }
     if (request["thinned_stream"]) {
@@ -2205,6 +2333,19 @@ class RuntimeController {
     std::filesystem::rename(temporary, path);
   }
 
+  std::string processor_state_json() const {
+    const auto s = pipeline_->processor_state();
+    std::ostringstream json;
+    json << "{\"always_float\":" << (s.always_float ? "true" : "false")
+         << ",\"runtime_switchable\":" << (s.always_float ? "true" : "false")
+         << ",\"subtract_dark_frame\":" << (s.subtract_dark ? "true" : "false")
+         << ",\"apply_blr_correction\":" << (s.apply_blr ? "true" : "false")
+         << ",\"dark_loaded\":" << (s.dark_loaded ? "true" : "false")
+         << ",\"dark_path\":\"" << control_json_escape(s.dark_path) << "\""
+         << ",\"dark_loaded_unix\":" << s.dark_loaded_unix << "}";
+    return json.str();
+  }
+
   std::string bad_pixel_state_json() const {
     const auto s = pipeline_->bad_pixel_state();
     std::ostringstream json;
@@ -2303,6 +2444,7 @@ class RuntimeController {
          << thinned_stats.products_dropped_no_buffer
          << ",\"send_errors\":" << thinned_stats.send_errors << "}}"
          << ",\"bad_pixel_filter\":" << bad_pixel_state_json()
+         << ",\"processor_state\":" << processor_state_json()
          << ",\"sensor_remap\":" << stem::sensor_remap_description()
          << ",\"effective_config\":"
          << yaml_node_to_json(effective_root_)

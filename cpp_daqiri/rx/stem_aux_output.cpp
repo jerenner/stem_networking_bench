@@ -271,8 +271,12 @@ struct BurstWriter::Impl {
     }
     const uint64_t elements = static_cast<uint64_t>(frames_per_bucket) *
                               height * width;
+    // any_stage: buffers big enough for float32 whatever the start-up stage is.
     const size_t bytes = static_cast<size_t>(elements) *
-                         sample_type_bytes(output_type);
+                         (config.any_stage
+                              ? std::max(sample_type_bytes(output_type),
+                                         sample_type_bytes(SampleType::kFloat32))
+                              : sample_type_bytes(output_type));
     buffers.resize(receiver_count);
     states.resize(receiver_count);
     for (auto& receiver_buffers : buffers) {
@@ -655,10 +659,10 @@ struct BurstWriter::Impl {
     }
     const SampleType requested_type = is_raw_integer_stage(value.stage)
         ? raw_input_type : SampleType::kFloat32;
-    if (requested_type != output_type) {
+    if (requested_type != output_type && !config.any_stage) {
       throw std::runtime_error(
           "changing between raw integer and processed float32 burst output "
-          "requires restart");
+          "requires restart (or burst_writer.any_stage=true)");
     }
     if (value.filepath_template.empty()) {
       throw std::runtime_error("burst filepath_template cannot be empty");
@@ -681,6 +685,7 @@ struct BurstWriter::Impl {
           "burst configuration can only change while capture is idle");
     }
     runtime = value;
+    output_type = requested_type;  // idle (checked above): no job or capture uses the previous type any more
     for (auto& state : states) {
       state.session_captures_started = 0;
       state.done = false;

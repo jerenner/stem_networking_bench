@@ -125,6 +125,19 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(state["supervisor"]["restart_guard"]["failure_id"], 0)
         self.assertFalse(state["supervisor"]["restart_guard"]["rolled_back"])
 
+    def test_runtime_changes_are_saved(self):
+        self.stable()
+        call(self.public, {"command": "set_runtime", "processor": {"apply_blr_correction": True, "subtract_dark_frame": True}})
+        end = time.time() + 15
+        while time.time() < end:
+            self.state()  # the supervisor saves while the GUI polls
+            saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
+            if saved["processor"]["apply_blr_correction"]:
+                break
+            time.sleep(0.5)
+        self.assertTrue(saved["processor"]["apply_blr_correction"])
+        self.assertTrue(saved["processor"]["subtract_dark_frame"])
+
     def test_last_good_file_holds_the_working_settings(self):
         self.stable()
         saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
@@ -146,6 +159,7 @@ class RestoreTest(RollbackTest):
     test_failing_restart_is_rolled_back = None
     test_good_restart_is_not_rolled_back = None
     test_last_good_file_holds_the_working_settings = None
+    test_runtime_changes_are_saved = None
 
 
 class RestoreNewerBaseTest(RollbackTest):
@@ -161,6 +175,7 @@ class RestoreNewerBaseTest(RollbackTest):
     test_failing_restart_is_rolled_back = None
     test_good_restart_is_not_rolled_back = None
     test_last_good_file_holds_the_working_settings = None
+    test_runtime_changes_are_saved = None
 
 
 class RestoreFreshTest(RestoreTest):

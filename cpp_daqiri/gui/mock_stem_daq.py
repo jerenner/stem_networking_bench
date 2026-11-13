@@ -208,9 +208,29 @@ def _bad_pixel(state: dict) -> dict:
     })
 
 
+def _processor_state(state: dict) -> dict:
+    proc = state["effective_config"].get("processor", {})
+    return state.setdefault("processor_state", {
+        "always_float": False, "runtime_switchable": False,
+        "subtract_dark_frame": bool(proc.get("subtract_dark_frame", False)),
+        "apply_blr_correction": bool(proc.get("apply_blr_correction", False)),
+        "dark_loaded": False, "dark_path": "", "dark_loaded_unix": 0,
+    })
+
+
+def _stage_needs(stage: str, dark: bool, blr: bool) -> str | None:
+    """Same rule as validate_processing_stage() in the receiver: what a stage needs that is missing, or None."""
+    if stage == "dark_subtracted" and not dark:
+        return "dark_subtracted requires processor.subtract_dark_frame=true"
+    if stage == "dark_blr" and not (dark and blr):
+        return "dark_blr requires dark subtraction and BLR correction"
+    return None
+
+
 def handle(state: dict, request: dict) -> dict:
     command = request.get("command", "get_state")
     bad_pixel = _bad_pixel(state)
+    processor_state = _processor_state(state)
     instrument = state["instrument"]
     camera = instrument["camera"]
     detector = instrument["detector"]
@@ -330,7 +350,31 @@ def handle(state: dict, request: dict) -> dict:
             if not 1 <= radius <= 4 or not 0 <= threshold <= 4095:
                 raise ValueError("bad_pixel_filter radius must be 1..4, threshold 0..4095")
             bad_pixel.update({"enabled": enabled, "threshold": threshold, "radius": radius})
+        if "processor" in request:
+            # receiver: runtime dark/BLR needs processor.always_float; a flag cannot go off while a stage needs it
+            node = request["processor"]
+            if not processor_state["always_float"]:
+                raise ValueError("runtime dark/BLR switching needs processor.always_float=true (start-up setting)")
+            dark = bool(node.get("subtract_dark_frame", processor_state["subtract_dark_frame"]))
+            blr = bool(node.get("apply_blr_correction", processor_state["apply_blr_correction"]))
+            for section, label in (("burst_writer", "burst_writer"), ("thinned_stream", "thinned_stream")):
+                problem = _stage_needs(state[section]["processing_stage"], dark, blr)
+                if problem:
+                    raise ValueError(f"{label}.processing_stage={problem}")
+            processor_state.update({"subtract_dark_frame": dark, "apply_blr_correction": blr})
+            root = {"subtract_dark_frame": dark, "apply_blr_correction": blr}
+            if node.get("dark_frame_path"):
+                processor_state.update({"dark_loaded": True, "dark_path": node["dark_frame_path"], "dark_loaded_unix": 1})
+                root.update({"dark_frame_path": node["dark_frame_path"],
+                             "dark_frame_dataset": node.get("dark_frame_dataset", "/processed")})
+            for config in ("effective_config", "pending_config"):
+                state[config].setdefault("processor", {}).update(root)
         for section in ("thinned_stream", "burst_writer"):
+            if section in request and request[section].get("processing_stage") in ("dark_subtracted", "dark_blr"):
+                problem = _stage_needs(request[section]["processing_stage"], processor_state["subtract_dark_frame"],
+                                       processor_state["apply_blr_correction"])
+                if problem:
+                    raise ValueError(f"{section}.processing_stage={problem}")
             if section in request and request[section].get("processing_stage") == "raw_filtered" and not bad_pixel["enabled"]:
                 raise ValueError(f"{section}.processing_stage=raw_filtered needs the bad-pixel filter enabled")
         if "thinned_stream" in request:

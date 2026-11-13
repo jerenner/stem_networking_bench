@@ -1398,3 +1398,15 @@ sensor_remap:
   sensor_remap, receiver0..3` (override with `STEM_DAQIRI_PERSIST_KEYS`) from the saved file over the base YAML. Not restored when
   `STEM_DAQIRI_FRESH=1`, when the marker `<saved file>.fresh` exists (consumed), or when the base YAML is newer than the saved file. If the
   restored settings do not start, the base YAML is used and the saved file is kept as `.failed`.
+
+## Runtime dark / BLR / burst stage (float mode)
+
+`processor.always_float: true` (+ `burst_writer.any_stage: true`) makes the receiver always run the float32 path with a zero-filled dark and BLR
+baseline buffers. Then, without a restart: `set_runtime {"processor": {"subtract_dark_frame": b, "apply_blr_correction": b,
+"dark_frame_path": p, "dark_frame_dataset": d}}` switches the flags and/or loads a dark (double-buffered, published atomically between buckets);
+a flag cannot be switched off while the burst/live stage needs it (`dark_subtracted`: dark; `dark_blr`: dark + BLR); and the burst file type
+follows the stage per capture (int16 for raw / raw_filtered, float32 otherwise). State: `processor_state{always_float, runtime_switchable,
+subtract_dark_frame, apply_blr_correction, dark_loaded, dark_path, dark_loaded_unix}`. The supervisor saves the child's effective config while it
+is stable, so runtime changes also survive restarts. GUI: Runtime tab -> Processing; with float mode Take dark / Align frames / Full bring-up no
+longer restart the receiver for the burst type, and a dark is loaded without a restart. Costs: float32 slot buffers (2 GB per 128-frame slot)
+and one float pass per bucket. Enable with `windows_tools/igx_floatmode_on.bat` (off: `igx_floatmode_off.bat`).

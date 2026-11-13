@@ -73,6 +73,19 @@ def restart_guard_notice(guard: dict | None, seen_id: int | None) -> tuple[int, 
     return failure_id, text
 
 
+def flags_needed_for_stage_error(error: str) -> dict | None:
+    """The receiver refused a stage because dark/BLR is off ('...processing_stage=dark_blr requires dark subtraction and BLR correction').
+    Returns the runtime processor update that would satisfy it ({"subtract_dark_frame": True, ...}) or None if it is another error."""
+    text = (error or "").lower()
+    if "processing_stage" not in text or "requires" not in text:
+        return None
+    if "dark_blr" in text or ("dark" in text and "blr" in text):
+        return {"subtract_dark_frame": True, "apply_blr_correction": True}
+    if "dark_subtracted" in text or "subtract_dark_frame" in text:
+        return {"subtract_dark_frame": True}
+    return None
+
+
 def leaf_paths(updates: dict, prefix: tuple = ()) -> dict[tuple, Any]:
     """{('processor', 'dark_frame_path'): '/x.h5', ...}: every non-dict value (lists are leaves)."""
     out: dict[tuple, Any] = {}
