@@ -146,6 +146,35 @@ class RestartTabTest(unittest.TestCase):
         self.assertTrue(w.column_map.isEnabled())
         self.assertEqual(name, w.column_map.currentText())
 
+    def test_mode_switch_confirms_then_sends_the_requests_one_by_one(self) -> None:
+        self.state["processor_state"] = {"always_float": True, "runtime_switchable": True, "subtract_dark_frame": False,
+                                          "apply_blr_correction": False, "dark_loaded": False, "dark_path": ""}
+        self.state["bad_pixel_filter"] = {"available": True, "enabled": True, "threshold": 0, "radius": 2, "candidates": 1,
+                                          "replaced": 0, "frames_filtered": 0}
+        w = self.loaded()
+        self.assertIn("runtime switching", w.mode_badge.text())
+        w.mode_combo.setCurrentIndex(w.mode_names.index("processed_bursts"))
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=YES) as question:
+            w.switch_mode()
+        self.assertIn("dark subtraction: off -> on", question.call_args[0][2])
+        self.assertEqual([t for t, _ in self.sent], ["apply_mode"])               # only the first request so far
+        self.assertIn("processor", self.sent[0][1])
+        w.on_control_response("apply_mode", self.state)                          # accepted -> the next one goes out
+        self.assertEqual([t for t, _ in self.sent], ["apply_mode", "apply_mode"])
+        self.assertIn("thinned_stream", self.sent[1][1])
+
+    def test_mode_switch_stops_at_a_refused_step(self) -> None:
+        self.state["processor_state"] = {"always_float": True, "runtime_switchable": True, "subtract_dark_frame": False,
+                                          "apply_blr_correction": False, "dark_loaded": False, "dark_path": ""}
+        w = self.loaded()
+        w.mode_combo.setCurrentIndex(w.mode_names.index("processed_bursts"))
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=YES):
+            w.switch_mode()
+        with mock.patch.object(QtWidgets.QMessageBox, "warning"):
+            w.on_control_response("apply_mode", {"ok": False, "error": "refused"})
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(w._mode_queue, [])
+
 
 if __name__ == "__main__":
     unittest.main()

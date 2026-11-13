@@ -39,6 +39,7 @@ if SCRIPTS_DIR not in sys.path:
 import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
 import tile_ids  # noqa: E402  (FPGA tile masks <-> receiver expected_tile_ids)
 import receiver_ops  # noqa: E402  (minimal, verified receiver changes; diff of the restart tab)
+import acquisition_modes  # noqa: E402  (named acquisition modes: plan + badge)
 import netbooter  # noqa: E402  (AC power switch of the HTG boards: power cycle before bring-up)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
@@ -943,6 +944,29 @@ class MainWindow(QtWidgets.QMainWindow):
     def _runtime_tab(self) -> QtWidgets.QWidget:
         content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(content)
+
+        modes_box = QtWidgets.QGroupBox("Acquisition mode")
+        modes_form = QtWidgets.QFormLayout(modes_box)
+        self.mode_badge = QtWidgets.QLabel("state not read yet")
+        self.mode_badge.setWordWrap(True)
+        self.mode_badge.setObjectName("subtitle")
+        modes_form.addRow(self.mode_badge)
+        self.mode_current = QtWidgets.QLabel("")
+        modes_form.addRow("Current mode", self.mode_current)
+        self.mode_names = list(acquisition_modes.MODES)
+        self.mode_combo = add_row(modes_form, "Switch to", combo([acquisition_modes.MODES[n]["label"] for n in self.mode_names]))
+        self.mode_desc = QtWidgets.QLabel(acquisition_modes.MODES[self.mode_names[0]]["description"])
+        self.mode_desc.setWordWrap(True)
+        modes_form.addRow(self.mode_desc)
+        self.mode_combo.currentIndexChanged.connect(
+            lambda index: self.mode_desc.setText(acquisition_modes.MODES[self.mode_names[index]]["description"]))
+        self.mode_button = QtWidgets.QPushButton("Switch mode...")
+        self.mode_button.setToolTip("Shows exactly what will change (filter, dark, BLR, burst and live stages) before anything is sent. "
+                                    "The sensor map is a separate start-up setting (Apply on restart tab).")
+        self.mode_button.clicked.connect(self.switch_mode)
+        modes_form.addRow(self.mode_button)
+        layout.addWidget(modes_box)
+        self._mode_queue: list[dict] = []
 
         bad_pixel = QtWidgets.QGroupBox("Bad-pixel filter (raw samples, before every other step)")
         bp_form = QtWidgets.QFormLayout(bad_pixel)
@@ -1873,6 +1897,57 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         }
         self.send_control("apply_bad_pixel", request)
+
+    def update_mode_badge(self, state: dict) -> None:
+        self.mode_badge.setText(acquisition_modes.badge(state))
+        name = acquisition_modes.matching_mode(state)
+        self.mode_current.setText(acquisition_modes.MODES[name]["label"] if name else "custom (settings do not match a mode)")
+
+    def switch_mode(self) -> None:
+        state = getattr(self, "last_state", None)
+        if not state or not self.acquisition_running:
+            QtWidgets.QMessageBox.warning(self, "Acquisition mode", "The receiver must be running (state not read yet).")
+            return
+        if self.dark_job is not None:
+            QtWidgets.QMessageBox.warning(self, "Acquisition mode", "A dark is being taken or loaded; wait until it finishes.")
+            return
+        name = self.mode_names[self.mode_combo.currentIndex()]
+        plan = acquisition_modes.plan(state, name)
+        if plan["noop"]:
+            QtWidgets.QMessageBox.information(self, "Acquisition mode", "The receiver is already in this mode.")
+            return
+        restart = plan["restart_updates"]
+        if restart:
+            guard = receiver_ops.restart_stage_problems(
+                restart, bad_pixel_available=bool((state.get("bad_pixel_filter") or {}).get("available", True)),
+                sensor_maps_available=None)
+            if guard:
+                QtWidgets.QMessageBox.warning(self, "Settings the receiver would refuse", "Nothing was sent:\n\n- " + "\n- ".join(guard))
+                return
+        text = ("These settings will change:\n\n- " + "\n- ".join(plan["changes"])
+                + ("\n\nNOTE:\n- " + "\n- ".join(plan["problems"]) if plan["problems"] else ""))
+        if restart:
+            text += "\n\nThe receiver will be RESTARTED (about 1 minute without data)."
+        answer = QtWidgets.QMessageBox.question(
+            self, f"Switch to: {acquisition_modes.MODES[name]['label']}", text)
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        self._mode_queue = list(plan["requests"])
+        if restart:
+            self._mode_queue.append({"command": "stage_restart", "updates": restart, "_restart": True})
+        self._mode_next()
+
+    def _mode_next(self) -> None:
+        """Send the queued mode requests one after the other (each is sent after the previous one was accepted)."""
+        if not self._mode_queue:
+            self.statusBar().showMessage("Mode switched", 5000)
+            return
+        request = dict(self._mode_queue.pop(0))
+        if request.pop("_restart", False):
+            self.restart_after_stage = True
+            self.send_control("stage_and_restart", request)
+        else:
+            self.send_control("apply_mode", request)
 
     def runtime_flags_available(self, state: dict | None = None) -> bool:
         """True when the receiver was started with processor.always_float: dark/BLR/dark loading/burst type switch without a restart."""
@@ -3263,6 +3338,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_control_response(self, tag: str, response: dict) -> None:
         if tag in {"initial", "poll"}:
             self.control_poll_pending = False
+        if tag == "apply_mode" and not response.get("ok"):
+            self._mode_queue = []  # a refused step ends the switch; the generic dialog below shows the receiver's reason
         if tag.startswith("dark_") and not response.get("ok"):
             self._dark_finish(f"Failed: RX rejected {tag}: {response.get('error')}", error=True)
         if not response.get("ok"):
@@ -3293,6 +3370,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if tag in {"initial", "poll"}:
             self.next_control_poll_at = time.monotonic() + 1.0
         self.update_state(response, populate=not self.initialized_from_state or tag != "poll")
+        if tag == "apply_mode":
+            self._mode_next()
         self._dark_on_state(tag, response)
         if tag == "stage_and_restart" and self.restart_after_stage:
             self.restart_after_stage = False
@@ -3425,6 +3504,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.burst_state.set_state(burst_label, burst_good)
         self.update_bad_pixel_status(state)
         self.update_processing_status(state)
+        self.update_mode_badge(state)
         for button in self.burst_live_buttons:
             button.setEnabled(burst_available and running)
             if not running:
