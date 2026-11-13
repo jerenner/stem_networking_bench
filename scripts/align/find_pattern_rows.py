@@ -33,6 +33,8 @@ Run on the RX host from the repository root:
 from __future__ import annotations
 
 import argparse
+import json
+import os
 
 import numpy as np
 
@@ -54,6 +56,59 @@ def unflip(frame: np.ndarray, flips: tuple[bool, bool], layout_version: int = 1)
         out[512:544] = frame[992:1024][::-1]
         out[544:1024] = frame[512:992]
     return out
+
+
+def _fnv1a64(col: np.ndarray, vflip: np.ndarray) -> int:
+    """Same fingerprint as the receiver (stem_sensor_remap.h) and scripts/make_receiver_remap.py."""
+    h = 1469598103934665603
+    for byte in np.asarray(col, dtype="<u2").tobytes() + np.asarray(vflip, dtype=np.uint8).tobytes():
+        h ^= byte
+        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def load_sensor_remap(attr, burst_path: str, tables_path: str | None = None):
+    """(col, flipped_columns, name) of the sensor remap the receiver applied to this burst, or None if it did not remap.
+
+    attr = the burst's 'sensor_remap' attribute (JSON text). The tables come from --remap-tables, else from sensor_remaps.json
+    next to the burst archive (<darks>/sensor_remaps.json, the file the receiver loaded), else from the repository
+    (cpp_daqiri/configs). The fingerprint stored in the burst must match the tables, otherwise the order cannot be undone safely."""
+    if attr is None:
+        return None
+    text = attr.decode() if isinstance(attr, bytes) else str(attr)
+    try:
+        info = json.loads(text)
+    except ValueError:
+        return None
+    if not info.get("enabled"):
+        return None
+    name = info["name"]
+    here = os.path.dirname(os.path.abspath(burst_path))
+    candidates = [tables_path] if tables_path else []
+    candidates += [os.path.join(os.path.dirname(here), "sensor_remaps.json"), os.path.join(here, "sensor_remaps.json"),
+                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cpp_daqiri", "configs", "sensor_remaps.json")]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            with open(path) as handle:
+                entry = json.load(handle).get("maps", {}).get(name)
+            if entry is None:
+                continue
+            col = np.array(entry["col"], dtype=int)
+            vflip = np.zeros(len(col), dtype=bool)
+            vflip[entry["vflip"]] = True
+            if "hash" in info and f"{_fnv1a64(col, vflip):016x}" != info["hash"]:
+                raise ValueError(f"sensor map '{name}': the tables in {path} do not match the burst (hash {info['hash']})")
+            return col, np.flatnonzero(vflip), name
+    raise ValueError(f"burst was taken with sensor map '{name}' but no sensor_remaps.json with that map was found "
+                     f"(use --remap-tables); looked in {[c for c in candidates if c]}")
+
+
+def unmap_to_native(frame: np.ndarray, col: np.ndarray, flipped: np.ndarray) -> np.ndarray:
+    """Undo the receiver's sensor remap (vertical flip of the flipped columns, then the column permutation): sensor order -> the
+    native receiver order (columns as the FPGA tiles place them, rows already oriented) that the link analysis below assumes."""
+    out = frame.copy()
+    out[:, flipped] = frame[::-1, flipped]
+    return out[:, col]
 
 
 def blocks():
@@ -222,6 +277,7 @@ def main() -> None:
     ap.add_argument("--deskew", action="store_true", help="pattern-row signature per link + proposed fine deskew")
     ap.add_argument("--deskew-now", help="current deskew as JSON {\"master\": [30 values], \"slave\": [30 values]}")
     ap.add_argument("--min-confidence", type=float, default=1.5)
+    ap.add_argument("--remap-tables", help="sensor_remaps.json to undo the receiver's sensor remap (default: found automatically)")
     ap.add_argument("--boards", default="master,slave",
                     help="boards to measure with --json (master-only operation: --boards master)")
     ap.add_argument("--json", action="store_true",
@@ -235,9 +291,13 @@ def main() -> None:
         sel = np.flatnonzero(cov >= cov.max() - 0.002)[: o.frames]
         mean = np.mean([ds[int(i)].astype(np.float32) for i in sel], axis=0)
         first = int(ds.attrs.get("first_frame", -1))
+        remap_attr = ds.attrs.get("sensor_remap")
+    remap = load_sensor_remap(remap_attr, o.burst, o.remap_tables)
+    if remap is not None:  # the link blocks below are in native column order: undo the receiver's remap first
+        mean = unmap_to_native(mean, remap[0], remap[1])
     if not o.json:
         print(f"{o.burst}: first_frame {first}, {len(sel)} complete frames averaged, coverage {cov.max():.3f}, "
-              f"flips undone {flips}, layout v{layout}")
+              f"flips undone {flips}, layout v{layout}, sensor map undone: {remap[2] if remap else 'none (native order)'}")
     frame = unflip(mean, flips, layout)
     if o.json:
         import json
