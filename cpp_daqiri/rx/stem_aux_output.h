@@ -43,6 +43,13 @@ inline bool is_raw_integer_stage(ProcessingStage stage) {
 void set_bad_pixel_filter_description(const std::string& json);
 std::string bad_pixel_filter_description();
 
+// One-line JSON describing the sensor remap applied in the tile gather
+// ({"name":"none",...} when off). Written as the "sensor_remap" attribute of
+// every burst file and into every thinned-stream metadata message and the
+// receiver state, so analyses and darks can be matched to the map in use.
+void set_sensor_remap_description(const std::string& json);
+std::string sensor_remap_description();
+
 struct ThresholdConfig {
   float zlp = 0.0f;
   float core_loss = 0.0f;

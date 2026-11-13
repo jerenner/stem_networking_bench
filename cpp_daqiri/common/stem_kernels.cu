@@ -231,7 +231,8 @@ __global__ void stem_gather_tile_packets_by_placement_kernel(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload,
-    FrameRowFlips row_flips) {
+    FrameRowFlips row_flips, const uint16_t* remap_col = nullptr,
+    const uint8_t* remap_vflip = nullptr) {
   const uint32_t pkt_idx = blockIdx.x;
   if (pkt_idx >= num_pkts) { return; }
 
@@ -277,10 +278,22 @@ __global__ void stem_gather_tile_packets_by_placement_kernel(
     if constexpr (OrientRows) {
       destination_row = orient_detector_row(destination_row, row_flips);
     }
+    // Optional sensor remap (first operation after the tile gather, as if the
+    // FPGA did it): native column -> sensor column through a lookup table, and
+    // a full vertical flip (row -> 1023 - row) of the columns flagged in
+    // remap_vflip (indexed by the DESTINATION column). Same order as the GUI's
+    // apply_column_map: column permutation, then V flips.
+    uint32_t destination_col = col_start + local_col;
+    if (remap_col != nullptr) {
+      destination_col = remap_col[destination_col];
+      if (remap_vflip[destination_col] != 0) {
+        destination_row = frame_height - 1 - destination_row;
+      }
+    }
     const uint64_t dst_idx = frame_offset +
                              static_cast<uint64_t>(destination_row) *
                                  static_cast<uint64_t>(frame_width) +
-                             static_cast<uint64_t>(col_start + local_col);
+                             static_cast<uint64_t>(destination_col);
     if constexpr (DecodeSigned12) {
       reinterpret_cast<int16_t*>(dst_base)[dst_idx] =
           decode_twos_complement_12(payload[src_sample_idx]);
@@ -296,19 +309,22 @@ void launch_stem_gather_tile_packets(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
-    FrameRowFlips row_flips) {
-  if (row_flips.enabled()) {
+    FrameRowFlips row_flips, const uint16_t* remap_col,
+    const uint8_t* remap_vflip) {
+  if (row_flips.enabled() || remap_col != nullptr) {
     stem_gather_tile_packets_by_placement_kernel<DecodeSigned12, true>
         <<<num_pkts, 256, 0, stream>>>(
             src_ptrs, placements, dst_base, available_payload_len, header_len,
             num_pkts, frames, frame_height, frame_width,
-            duplicate_prefix_to_simulate_tile_payload, row_flips);
+            duplicate_prefix_to_simulate_tile_payload, row_flips, remap_col,
+            remap_vflip);
   } else {
     stem_gather_tile_packets_by_placement_kernel<DecodeSigned12, false>
         <<<num_pkts, 256, 0, stream>>>(
             src_ptrs, placements, dst_base, available_payload_len, header_len,
             num_pkts, frames, frame_height, frame_width,
-            duplicate_prefix_to_simulate_tile_payload, row_flips);
+            duplicate_prefix_to_simulate_tile_payload, row_flips, remap_col,
+            remap_vflip);
   }
 }
 
@@ -317,8 +333,15 @@ void stem_gather_tile_packets_by_placement(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
-    SampleEncoding sample_encoding, FrameRowFlips row_flips) {
+    SampleEncoding sample_encoding, FrameRowFlips row_flips,
+    const uint16_t* remap_col, const uint8_t* remap_vflip) {
   if (num_pkts == 0) { return; }
+  if (remap_col != nullptr &&
+      (remap_vflip == nullptr || frame_height != FRAME_HEIGHT ||
+       frame_width != FRAME_WIDTH)) {
+    throw std::runtime_error(
+        "sensor remap requires remap tables and 1024x3840 frames");
+  }
   if (row_flips.enabled() && frame_height != FRAME_HEIGHT) {
     throw std::runtime_error("detector row flips require 1024-row frames");
   }
@@ -330,12 +353,14 @@ void stem_gather_tile_packets_by_placement(
     launch_stem_gather_tile_packets<true>(
         src_ptrs, placements, dst_base, available_payload_len, header_len,
         num_pkts, frames, frame_height, frame_width,
-        duplicate_prefix_to_simulate_tile_payload, stream, row_flips);
+        duplicate_prefix_to_simulate_tile_payload, stream, row_flips, remap_col,
+        remap_vflip);
   } else {
     launch_stem_gather_tile_packets<false>(
         src_ptrs, placements, dst_base, available_payload_len, header_len,
         num_pkts, frames, frame_height, frame_width,
-        duplicate_prefix_to_simulate_tile_payload, stream, row_flips);
+        duplicate_prefix_to_simulate_tile_payload, stream, row_flips, remap_col,
+        remap_vflip);
   }
   check_cuda_launch("stem_gather_tile_packets_by_placement_kernel");
 }

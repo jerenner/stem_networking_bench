@@ -129,13 +129,18 @@ void stem_extract_packet_headers(uint8_t** src_ptrs, PacketHeaderInfo* headers,
 // Optional row_flips reverse the entire top imaging block (32..511) and/or
 // map the bottom stream's leading references to 1023..992 and imaging to
 // 512..991 at placement time, never per tile. Native FPGA RX always uses both.
+// Optional remap_col (3840 device uint16: native column -> sensor column) and
+// remap_vflip (3840 device uint8, indexed by sensor column: 1 = flip that
+// column vertically, row -> 1023 - row) apply the full sensor remap as part of
+// the gather (1024x3840 frames only). Both null = no remap.
 void stem_gather_tile_packets_by_placement(
     uint8_t** src_ptrs, const PacketPlacement* placements, uint8_t* dst_base,
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
     SampleEncoding sample_encoding = SampleEncoding::kUint16,
-    FrameRowFlips row_flips = {});
+    FrameRowFlips row_flips = {}, const uint16_t* remap_col = nullptr,
+    const uint8_t* remap_vflip = nullptr);
 
 // Processor kernels mirror the fused Holoscan correction path. BLR is
 // estimated from the unmodified input (optionally dark-subtracted), then the

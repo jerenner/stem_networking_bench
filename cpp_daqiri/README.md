@@ -1361,3 +1361,25 @@ a live 100 Gb/s stream and therefore is not a receiver keep-up test.
 | `configs/stem_rx_spark_hds.yaml` | two-Spark RX config with HDS |
 | `scripts/run_igx_loopback.sh` | single-box IGX loopback wrapper |
 | `scripts/run_spark_*.sh` | Spark TX-only, TX+RX, Holoscan RX validation, and parity-sweep wrappers |
+
+## Sensor remap (receiver-side column/row remap)
+
+The receiver can put the pixels into sensor order as the very first operation, in the tile gather (`stem_gather_tile_packets_by_placement`),
+as if the FPGA did it. Dark subtraction, BLR, the bad-pixel filter, bursts, the live view and the cumulative all see the remapped frame, and
+the GUI applies no map. Selected at start-up in the supervisor YAML:
+
+```yaml
+sensor_remap:
+  map: none            # none | 10c-site1-H5 (installation site) | 10c (LBNL)
+  file: /data/darks/sensor_remaps.json
+  masks_native: true   # bad-pixel / valid-pixel mask files are in native column order and are remapped when loaded
+```
+
+* Tables: `configs/sensor_remaps.json`, generated from `gui/sensor_column_map.json` by `scripts/make_receiver_remap.py`
+  (`col[native] -> sensor column`, `vflip[sensor column]` = flip that column vertically after the row orientation; FNV-1a hash stored and checked).
+* The four ZLP read passes stay side by side (columns 0-767, each permuted like the 192-column GUI block); the core is columns 768-3839. Frames
+  stay 1024 x 3840; the GUI averages the ZLP passes for display.
+* The 16-column (core) and 4-column (ZLP) BLR groups stay aligned groups after the remap, so the BLR kernel is unchanged.
+* The dark frame is NOT converted: retake it after changing the map (burst files and the state carry `sensor_remap` name + hash).
+* GUI: Apply on restart tab -> Sensor map; it only offers maps the receiver lists (`state.sensor_remap.available`).
+* Tests: `tests/test_sensor_remap.py` (tables == GUI map, groups, C++ helper), `tests/test_sample_kernels.py` (emulated gather == NumPy).

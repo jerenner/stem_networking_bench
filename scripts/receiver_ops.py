@@ -14,7 +14,8 @@ import time
 from typing import Any, Callable
 
 
-def restart_stage_problems(updates: dict, bad_pixel_available: bool = True) -> list[str]:
+def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
+                           sensor_maps_available: list[str] | None = None) -> list[str]:
     """Settings of a restart that the receiver would REFUSE at start-up (it then exits and the supervisor loops in RESTARTING).
 
     Mirrors validate_processing_stage() in rx/stem_rx_main.cpp for the burst writer and the thinned (live) stream:
@@ -22,6 +23,7 @@ def restart_stage_problems(updates: dict, bad_pixel_available: bool = True) -> l
       dark_blr         needs processor.subtract_dark_frame and processor.apply_blr_correction
       corrected / thresholded need a float processor path (any of dark, valid mask, BLR, dynamic mask on, or noop off)
       raw_filtered     needs the bad-pixel filter mask available
+      sensor_remap.map must be "none" or a map name listed by the receiver (sensor_maps_available; None = not checked)
     updates = the full restart payload as built by restart_updates() (burst_writer, thinned_stream, processor)."""
     proc = updates.get("processor", {}) or {}
     dark = bool(proc.get("subtract_dark_frame"))
@@ -29,6 +31,10 @@ def restart_stage_problems(updates: dict, bad_pixel_available: bool = True) -> l
     floaty = (not proc.get("noop", True)) or dark or bool(proc.get("apply_valid_pixel_mask")) or blr or \
         bool(proc.get("apply_dynamic_half_column_mask"))
     problems: list[str] = []
+    wanted = (updates.get("sensor_remap", {}) or {}).get("map")
+    if wanted not in (None, "none") and sensor_maps_available is not None and wanted not in sensor_maps_available:
+        problems.append(f"sensor map '{wanted}' is not in the receiver's map file (available: "
+                        f"{', '.join(sensor_maps_available) or 'none: no sensor_remap.file configured'})")
     for key, label in (("burst_writer", "burst stage"), ("thinned_stream", "live-view stage")):
         node = updates.get(key, {}) or {}
         if not node.get("enabled", True):

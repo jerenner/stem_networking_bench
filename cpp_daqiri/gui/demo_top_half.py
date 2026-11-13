@@ -26,6 +26,8 @@ def top_half_view(mapped: np.ndarray, column_map: dict) -> np.ndarray:
         return mapped
     view = np.array(mapped[TOP])                      # copy: (480, width)
     v = column_map.get("row_ops", {}).get("V")
+    if v is None:
+        v = column_map.get("flipped_columns")  # receiver-remapped frames: flips are already applied, the list only drives this view
     if v is not None and len(v):
         v = np.asarray(v, dtype=int)
         view[:, v] = mapped[BOTTOM][:, v]             # the genuine bottom half of those columns, shifted up by 480 rows

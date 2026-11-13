@@ -200,5 +200,16 @@ class RestartStageProblemsTest(unittest.TestCase):
         self.assertEqual(len(ro.restart_stage_problems(self.payload(burst="raw_filtered"), bad_pixel_available=False)), 1)
 
 
+    def test_sensor_map_must_exist_in_the_receiver_file(self):
+        payload = self.payload()
+        payload["sensor_remap"] = {"map": "10c-site1-H5"}
+        self.assertEqual(ro.restart_stage_problems(payload, sensor_maps_available=["10c", "10c-site1-H5"]), [])
+        self.assertEqual(len(ro.restart_stage_problems(payload, sensor_maps_available=["10c"])), 1)
+        self.assertEqual(len(ro.restart_stage_problems(payload, sensor_maps_available=[])), 1)  # no file configured
+        self.assertEqual(ro.restart_stage_problems(payload), [])                                 # not checked
+        payload["sensor_remap"] = {"map": "none"}
+        self.assertEqual(ro.restart_stage_problems(payload, sensor_maps_available=[]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

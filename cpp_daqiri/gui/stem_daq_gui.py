@@ -111,6 +111,19 @@ def apply_column_map(image: np.ndarray, column_map: dict) -> np.ndarray:
 
 COLUMN_MAPS = _load_column_maps()
 
+
+def receiver_mapped_column_map(remap_info: dict | None) -> dict | None:
+    """Display map for frames the RECEIVER already remapped (sensor_remap in the state / thinned metadata), else None.
+
+    The receiver keeps the four ZLP read passes side by side (columns 0-767) and the core at 768-3839; the GUI only averages the
+    passes for display (-> 3264 columns). The row-flipped (V) columns are listed in "flipped_columns" for the top-half demo."""
+    if not remap_info or not remap_info.get("enabled"):
+        return None
+    base = COLUMN_MAPS.get(str(remap_info.get("name", "")), {})
+    v = base.get("row_ops", {}).get("V")
+    return {"columns": np.concatenate([np.arange(192), np.arange(768, 3840)]), "row_ops": {}, "zlp_sum_passes": True,
+            "flipped_columns": v}
+
 # Control endpoints of further receiver hosts (e.g. igx-daq next to igx-daq2): burst arms are coordinated so that a capture
 # has the same {capture} number on every host. Empty = single host (set by main() from --aux-control-endpoint / the site file).
 AUX_CONTROL_ENDPOINTS: list[str] = []
@@ -659,6 +672,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "with the installation-site fibre patch, from the ZLP scans of 2026-11); '10c' is the plain build10c map. "
             "Files and dark subtraction are unchanged."
         )
+        self._column_map_tooltip = self.column_map.toolTip()
         self.column_map.currentIndexChanged.connect(self.refresh_view)
         tools.addWidget(self.column_map)
         self.restart_accum = QtWidgets.QPushButton("Restart accumulation")
@@ -1341,6 +1355,18 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         layout.addWidget(capabilities)
 
+        sensor_map = QtWidgets.QGroupBox("Sensor map (receiver remap, applied first in the tile gather)")
+        form = stacked_form(sensor_map)
+        self.restart_sensor_map = add_row(form, "Sensor map", QtWidgets.QComboBox())
+        self.restart_sensor_map.addItem("none")
+        self.restart_sensor_map.setToolTip(
+            "none = native FPGA column order (the GUI 'Column map' selector then applies); a named map (e.g. 10c-site1-H5 for the "
+            "installation site, 10c for LBNL) makes the RECEIVER remap columns and row-flip columns before any processing, so live view, "
+            "bursts and cumulative are in sensor order and the GUI applies no map. Needs a restart; a dark must be retaken with the "
+            "same map (it is not converted)."
+        )
+        layout.addWidget(sensor_map)
+
         processor = QtWidgets.QGroupBox("GPU processor")
         form = stacked_form(processor)
         self.restart_noop = add_row(form, "No reduction", QtWidgets.QCheckBox())
@@ -1637,7 +1663,7 @@ class MainWindow(QtWidgets.QMainWindow):
             f"{metadata['processing_stage']}  |  batch {metadata['batch_index']}  |  "
             f"first frame {metadata['first_frame']}  |  {complete}"
         )
-        column_map = COLUMN_MAPS.get(self.column_map.currentText())
+        map_name, column_map = self._active_column_map(metadata)
         t_map = time.perf_counter()
         if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
             arrays = {
@@ -1745,8 +1771,7 @@ class MainWindow(QtWidgets.QMainWindow):
         raw = np.asarray(combined["image"])
         product = self.products.get(combined["receivers"][0])
         metadata = product.metadata if product is not None else {}
-        map_name = self.column_map.currentText()
-        column_map = COLUMN_MAPS.get(map_name)
+        map_name, column_map = self._active_column_map(metadata)
         mapped = raw
         if column_map is not None and metadata.get("assembly_mode") == "fpga_tiles":
             mapped = apply_column_map(raw, column_map)
@@ -3015,6 +3040,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 "stop_acquisition", {"command": "stop_acquisition"}
             )
 
+    def _active_column_map(self, metadata: dict) -> tuple[str, dict | None]:
+        """(name, map) used to display a product: the receiver's own remap wins (the GUI selector is then disabled)."""
+        remapped = receiver_mapped_column_map((metadata or {}).get("sensor_remap"))
+        enabled = remapped is None
+        if self.column_map.isEnabled() != enabled:
+            self.column_map.setEnabled(enabled)
+            self.column_map.setToolTip(
+                self._column_map_tooltip if enabled else
+                f"The receiver remaps the frames itself ('{metadata['sensor_remap'].get('name')}'): no GUI map is applied.")
+        if remapped is not None:
+            return f"receiver:{metadata['sensor_remap'].get('name')}", remapped
+        name = self.column_map.currentText()
+        return name, COLUMN_MAPS.get(name)
+
     def restart_updates(self) -> dict:
         try:
             source_mask = int(self.restart_source_mask.text(), 0)
@@ -3076,6 +3115,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "dynamic_mask_excluded_edge_rows": self.restart_dynamic_edge.value(),
                 "dynamic_mask_two_sided": self.restart_two_sided.isChecked(),
             },
+            "sensor_remap": {"map": self.restart_sensor_map.currentText()},
             "stem_rx": {
                 "frames_per_tensor": self.restart_frames.value(),
                 "header_size": self.restart_header.value(),
@@ -3129,7 +3169,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         # Refuse settings the receiver would reject at start-up (it would exit and the GUI would sit in RESTARTING)
         bp = ((getattr(self, "last_state", None) or {}).get("bad_pixel_filter") or {})
-        problems = receiver_ops.restart_stage_problems(current, bad_pixel_available=bool(bp.get("available", True)))
+        maps_available = list(((getattr(self, "last_state", None) or {}).get("sensor_remap") or {}).get("available", []))
+        problems = receiver_ops.restart_stage_problems(
+            current, bad_pixel_available=bool(bp.get("available", True)), sensor_maps_available=maps_available)
         if problems:
             QtWidgets.QMessageBox.warning(
                 self, "Settings the receiver would refuse",
@@ -3142,7 +3184,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if restart and pending:
                 staged = receiver_ops.restart_stage_problems(
                     (getattr(self, "last_state", None) or {}).get("pending_config") or {},
-                    bad_pixel_available=bool(bp.get("available", True)))
+                    bad_pixel_available=bool(bp.get("available", True)), sensor_maps_available=maps_available)
                 if staged:
                     QtWidgets.QMessageBox.warning(
                         self, "Staged settings the receiver would refuse",
@@ -3166,7 +3208,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self, "Stage these changes?",
             f"{len(changes)} setting(s) differ from the running receiver and will be staged"
             + (" and the receiver restarted" if restart else "")
-            + ":\n\n" + receiver_ops.describe_changes(changes),
+            + ":\n\n" + receiver_ops.describe_changes(changes)
+            + ("\n\nNOTE: the sensor map changes the pixel order the receiver produces. The loaded dark frame is NOT converted: "
+               "retake the dark after the restart (and the bursts of the old map are in the old order)."
+               if any(path[0] == "sensor_remap" for path, _o, _n in changes) else ""),
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
@@ -3411,6 +3456,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.restart_control_endpoint.setText(
             control.get("endpoint", "tcp://*:5557")
         )
+        remap_state = (getattr(self, "last_state", None) or {}).get("sensor_remap") or {}
+        wanted_map = str((root.get("sensor_remap") or {}).get("map", "none"))
+        names = ["none"] + [n for n in remap_state.get("available", []) if n != "none"]
+        if wanted_map not in names:
+            names.append(wanted_map)
+        self.restart_sensor_map.blockSignals(True)
+        self.restart_sensor_map.clear()
+        self.restart_sensor_map.addItems(names)
+        self.restart_sensor_map.setCurrentText(wanted_map)
+        self.restart_sensor_map.blockSignals(False)
         self.restart_noop.setChecked(bool(processor.get("noop", True)))
         self.restart_dark.setChecked(bool(processor.get("subtract_dark_frame", False)))
         self.restart_dark_path.setText(processor.get("dark_frame_path", ""))

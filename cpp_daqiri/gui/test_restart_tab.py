@@ -112,6 +112,40 @@ class RestartTabTest(unittest.TestCase):
         self.w.update_state(running, populate=False)  # a plain poll, but the receiver just started
         self.assertNotEqual(self.w.restart_dark_path.text(), "/typed/by/mistake.h5")
 
+    def test_sensor_map_dropdown_lists_the_receiver_maps_and_stages_the_choice(self) -> None:
+        self.state["sensor_remap"] = {"name": "none", "enabled": False, "available": ["10c", "10c-site1-H5"]}
+        w = self.loaded()
+        items = [w.restart_sensor_map.itemText(i) for i in range(w.restart_sensor_map.count())]
+        self.assertEqual(items, ["none", "10c", "10c-site1-H5"])
+        self.assertEqual(w.restart_sensor_map.currentText(), "none")
+        w.restart_sensor_map.setCurrentText("10c-site1-H5")
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=YES) as question:
+            w.stage_restart(True)
+        self.assertEqual(self.sent, [("stage_and_restart", {"command": "stage_restart", "updates": {
+            "sensor_remap": {"map": "10c-site1-H5"}}})])
+        self.assertIn("retake the dark", question.call_args[0][2])
+
+    def test_sensor_map_not_in_the_receiver_file_is_refused(self) -> None:
+        self.state["sensor_remap"] = {"name": "none", "enabled": False, "available": []}
+        w = self.loaded()
+        w.restart_sensor_map.addItem("10c-site1-H5")
+        w.restart_sensor_map.setCurrentText("10c-site1-H5")
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning, \
+                mock.patch.object(QtWidgets.QMessageBox, "question", return_value=YES):
+            w.stage_restart(True)
+        self.assertEqual(self.sent, [])
+        self.assertTrue(warning.called)
+
+    def test_receiver_remapped_frames_disable_the_gui_map(self) -> None:
+        w = self.loaded()
+        name, column_map = w._active_column_map({"sensor_remap": {"name": "10c-site1-H5", "enabled": True}})
+        self.assertEqual(name, "receiver:10c-site1-H5")
+        self.assertEqual(len(column_map["columns"]), 3264)
+        self.assertFalse(w.column_map.isEnabled())
+        name, column_map = w._active_column_map({})
+        self.assertTrue(w.column_map.isEnabled())
+        self.assertEqual(name, w.column_map.currentText())
+
 
 if __name__ == "__main__":
     unittest.main()
