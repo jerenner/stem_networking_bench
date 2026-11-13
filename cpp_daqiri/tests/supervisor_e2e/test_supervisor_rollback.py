@@ -38,6 +38,10 @@ def call(endpoint, request, timeout_ms=4000):
 
 @unittest.skipUnless(BINARY and os.path.exists(BINARY), "no supervisor binary given")
 class RollbackTest(unittest.TestCase):
+    saved_settings = None      # dict written to last_good.yaml before the supervisor starts (None = no saved settings)
+    saved_is_newer = True
+    extra_env = {}
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="sup_e2e_"))
         self.public = f"ipc://{self.tmp}/public.ipc"
@@ -45,7 +49,12 @@ class RollbackTest(unittest.TestCase):
                 "processor": {"apply_blr_correction": False}, "fake": {}}
         self.base_path = self.tmp / "base.yaml"
         self.base_path.write_text(yaml.safe_dump(base))
-        env = dict(os.environ,
+        if self.saved_settings is not None:
+            (self.tmp / "last_good.yaml").write_text(yaml.safe_dump(self.saved_settings))
+            now = time.time()
+            os.utime(self.base_path, (now - 100, now - 100) if self.saved_is_newer else (now, now))
+            os.utime(self.tmp / "last_good.yaml", (now - 50, now - 50) if self.saved_is_newer else (now - 200, now - 200))
+        env = dict(os.environ, **self.extra_env,
                    STEM_DAQIRI_RX_BIN=str(HERE / "fake_rx.py"),
                    STEM_DAQIRI_CHILD_CONTROL_ENDPOINT=f"ipc://{self.tmp}/child.ipc",
                    STEM_DAQIRI_CHILD_CONFIG=str(self.tmp / "child.yaml"),
@@ -120,6 +129,58 @@ class RollbackTest(unittest.TestCase):
         self.stable()
         saved = yaml.safe_load((self.tmp / "last_good.yaml").read_text())
         self.assertFalse(saved["processor"]["apply_blr_correction"])
+
+
+class RestoreTest(RollbackTest):
+    """Saved settings (tile list, BLR ...) survive a container restart; stale / failing / fresh cases fall back to the base YAML."""
+    saved_settings = {"processor": {"apply_blr_correction": True}, "fake": {"marker": "saved"}}
+    extra_env = {"STEM_DAQIRI_PERSIST_KEYS": "processor,fake"}
+
+    def test_saved_settings_are_restored_at_start(self):
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running", what="start")
+        self.assertTrue(state["effective_config"]["processor"]["apply_blr_correction"])
+        self.assertIn("restored", state["supervisor"]["restart_guard"]["restore_note"])
+        self.assertTrue(state["supervisor"]["restart_guard"]["last_good_saved"])
+
+    # the inherited tests assume the base settings (BLR off) and a fresh start: not applicable here
+    test_failing_restart_is_rolled_back = None
+    test_good_restart_is_not_rolled_back = None
+    test_last_good_file_holds_the_working_settings = None
+
+
+class RestoreNewerBaseTest(RollbackTest):
+    saved_settings = {"processor": {"apply_blr_correction": True}}
+    saved_is_newer = False   # the base YAML was edited after the settings were saved
+    extra_env = {"STEM_DAQIRI_PERSIST_KEYS": "processor"}
+
+    def test_edited_base_yaml_wins(self):
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running", what="start")
+        self.assertFalse(state["effective_config"]["processor"]["apply_blr_correction"])
+        self.assertIn("edited", state["supervisor"]["restart_guard"]["restore_note"])
+
+    test_failing_restart_is_rolled_back = None
+    test_good_restart_is_not_rolled_back = None
+    test_last_good_file_holds_the_working_settings = None
+
+
+class RestoreFreshTest(RestoreTest):
+    extra_env = {"STEM_DAQIRI_PERSIST_KEYS": "processor,fake", "STEM_DAQIRI_FRESH": "1"}
+
+    def test_saved_settings_are_restored_at_start(self):
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running", what="start")
+        self.assertFalse(state["effective_config"]["processor"]["apply_blr_correction"])
+        self.assertIn("fresh", state["supervisor"]["restart_guard"]["restore_note"])
+
+
+class RestoreFailingSavedTest(RestoreTest):
+    saved_settings = {"processor": {"apply_blr_correction": True}, "fake": {"fail_on_start": True}}
+
+    def test_saved_settings_are_restored_at_start(self):
+        state = self.wait_for(lambda s: s["supervisor"]["state"] == "running" and s["supervisor"]["restart_guard"]["failure_id"] >= 1,
+                              what="fallback to the base YAML")
+        self.assertFalse(state["effective_config"]["processor"]["apply_blr_correction"])
+        self.assertIn("saved settings did not start", state["supervisor"]["restart_guard"]["failure"])
+        self.assertTrue((self.tmp / "last_good.yaml.failed").exists())
 
 
 if __name__ == "__main__":

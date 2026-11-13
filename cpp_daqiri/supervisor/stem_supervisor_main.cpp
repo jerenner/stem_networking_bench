@@ -227,6 +227,7 @@ class PersistentSupervisor {
     current_child_config_ = child_config_;
     // A last good configuration from an earlier run of this supervisor (same container) can be restored too.
     guard_.set_has_last_good(std::filesystem::is_regular_file(last_good_config_));
+    restore_saved_settings(initial_config);
     cached_state_ = initial_state(original_root);
   }
 
@@ -286,6 +287,29 @@ class PersistentSupervisor {
       const bool expected = operator_stop_requested_ || stopping_ ||
                             exit_code == kRestartExitCode || exit_code == 0;
       const auto decision = guard_.on_exit(exit_code, expected, now_seconds());
+      if (decision.action == stem::RestartGuard::Action::kRollback && restored_launch_) {
+        // The SAVED settings restored at container start do not start: set them aside and use the base YAML.
+        std::error_code ec;
+        std::filesystem::rename(last_good_config_, last_good_config_ + ".failed", ec);
+        guard_.set_has_last_good(false);
+        restored_pending_ = false;
+        restored_launch_ = false;
+        ++failure_id_;
+        failure_message_ = "the saved settings did not start (" + decision.reason +
+                           "); starting with the base YAML instead (saved file kept as " +
+                           last_good_config_ + ".failed)";
+        rolled_back_ = true;
+        std::cerr << "DAQ supervisor: " << failure_message_ << "\n";
+        current_child_config_ = child_config_ + ".base";
+        launch_is_rollback_ = false;
+        lifecycle_ = "restarting";
+        last_error_ = failure_message_;
+        restart_due_ = std::chrono::steady_clock::now() +
+                       std::chrono::milliseconds(static_cast<int64_t>(
+                           restart_delay_seconds_ * 1000.0));
+        restart_scheduled_ = true;
+        return;
+      }
       if (decision.action == stem::RestartGuard::Action::kRollback &&
           std::filesystem::is_regular_file(last_good_config_)) {
         ++failure_id_;
@@ -719,6 +743,54 @@ class PersistentSupervisor {
     write_yaml_atomic(child, destination);
   }
 
+  // Container start: put the operator's last working settings (tile list, processor flags incl. BLR/dark, bad-pixel filter,
+  // stages, sensor map ...) on top of the base YAML, so a container restart no longer silently resets them. Skipped when
+  // STEM_DAQIRI_FRESH=1 or the marker file <last good>.fresh exists (it is removed), or when the base YAML is NEWER than the
+  // saved settings (someone edited the YAML on purpose). If these settings then fail to start, the base YAML is used instead.
+  void restore_saved_settings(const std::string& base_yaml) {
+    namespace fs = std::filesystem;
+    if (!getenv_bool("STEM_DAQIRI_RESTORE_LAST_GOOD", true)) { return; }
+    std::error_code ec;
+    const fs::path marker = last_good_config_ + ".fresh";
+    if (getenv_bool("STEM_DAQIRI_FRESH", false) || fs::exists(marker, ec)) {
+      fs::remove(marker, ec);
+      restore_note_ = "saved settings ignored (fresh start requested)";
+      return;
+    }
+    if (!fs::is_regular_file(last_good_config_, ec)) { return; }
+    const auto saved_time = fs::last_write_time(last_good_config_, ec);
+    const auto base_time = fs::last_write_time(base_yaml, ec);
+    if (!ec && base_time > saved_time) {
+      restore_note_ = "saved settings ignored (the base YAML was edited after they were saved)";
+      return;
+    }
+    try {
+      const YAML::Node saved = YAML::LoadFile(last_good_config_);
+      fs::copy_file(child_config_, child_config_ + ".base", fs::copy_options::overwrite_existing);
+      YAML::Node child = YAML::LoadFile(child_config_);
+      std::string keys = getenv_or(
+          "STEM_DAQIRI_PERSIST_KEYS",
+          "processor,bad_pixel_filter,burst_writer,thinned_stream,stem_rx,writer,num_receivers,sensor_remap,"
+          "receiver0,receiver1,receiver2,receiver3");
+      std::istringstream list(keys);
+      std::string key;
+      int restored = 0;
+      while (std::getline(list, key, ',')) {
+        if (!key.empty() && saved[key]) {
+          child[key] = YAML::Clone(saved[key]);
+          ++restored;
+        }
+      }
+      write_yaml_atomic(child, child_config_);
+      restored_pending_ = restored > 0;
+      restore_note_ = "restored " + std::to_string(restored) + " saved setting blocks (" + keys + ")";
+      std::cerr << "DAQ supervisor: " << restore_note_ << " from " << last_good_config_ << "\n";
+    } catch (const std::exception& error) {
+      restore_note_ = std::string("saved settings could not be restored: ") + error.what();
+      std::cerr << "DAQ supervisor: " << restore_note_ << "\n";
+    }
+  }
+
   static double now_seconds() {
     return std::chrono::duration<double>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -732,6 +804,7 @@ class PersistentSupervisor {
         std::filesystem::copy_file(candidate_snapshot_, last_good_config_,
                                    std::filesystem::copy_options::overwrite_existing);
         rolled_back_ = false;
+        restored_pending_ = false;
       }
     } catch (const std::exception& error) {
       std::cerr << "DAQ supervisor: cannot save the last good config: " << error.what() << "\n";
@@ -790,6 +863,7 @@ class PersistentSupervisor {
     }
     guard_.on_launch(launch_is_rollback_, now_seconds());
     launch_is_rollback_ = false;
+    restored_launch_ = restored_pending_ && config == child_config_;
     std::cerr << "DAQ supervisor started RX pid " << child_pid_ << " using "
               << config << "\n";
   }
@@ -915,7 +989,8 @@ class PersistentSupervisor {
                 (guard_.has_last_good() ? "true" : "false") + ",\"rolled_back\":" +
                 (rolled_back_ ? "true" : "false") + ",\"failure_id\":" +
                 std::to_string(failure_id_) + ",\"failure\":\"" +
-                json_escape(failure_message_) + "\"}}";
+                json_escape(failure_message_) + "\",\"restore_note\":\"" +
+                json_escape(restore_note_) + "\"}}";
     response += ",\"instrument\":" + cached_instrument_state_;
     if (!message.empty()) {
       response += ",\"supervisor_message\":\"" + json_escape(message) + "\"";
@@ -971,6 +1046,9 @@ class PersistentSupervisor {
   std::string candidate_snapshot_;
   stem::RestartGuard guard_;
   bool launch_is_rollback_ = false;
+  bool restored_pending_ = false;   // settings were restored from the saved file at container start and are not proven yet
+  bool restored_launch_ = false;    // the running child was started with them
+  std::string restore_note_;
   bool rolled_back_ = false;
   uint64_t failure_id_ = 0;
   std::string failure_message_;

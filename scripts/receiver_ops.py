@@ -52,6 +52,27 @@ def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
     return problems
 
 
+def restart_guard_notice(guard: dict | None, seen_id: int | None) -> tuple[int, str | None]:
+    """Supervisor safety net report (state.supervisor.restart_guard) -> (new seen id, text to show or None).
+
+    The first state after the GUI connects only records the id (an old failure is not announced again); a later increase means a
+    restart just failed: either the supervisor restored the last working configuration (rolled_back) or there was none to restore."""
+    guard = guard or {}
+    failure_id = int(guard.get("failure_id", 0) or 0)
+    if seen_id is None or failure_id <= seen_id:
+        return failure_id, None
+    reason = str(guard.get("failure", "")) or "the receiver exited during start-up"
+    if guard.get("rolled_back"):
+        text = ("The receiver could not start with the settings that were just applied, so the supervisor restored the last "
+                "configuration that worked and is restarting with it.\n\nReason: " + reason +
+                "\n\nThe Apply on restart tab is reloaded from the restored receiver; your changes were NOT applied. "
+                "See rx_log.bat for the receiver's own message.")
+    else:
+        text = ("The receiver could not start and there is no earlier working configuration to restore.\n\nReason: " + reason +
+                "\n\nStop and start acquisition from the supervisor, or restart the receiver container (rx_stop/rx_start).")
+    return failure_id, text
+
+
 def leaf_paths(updates: dict, prefix: tuple = ()) -> dict[tuple, Any]:
     """{('processor', 'dark_frame_path'): '/x.h5', ...}: every non-dict value (lists are leaves)."""
     out: dict[tuple, Any] = {}

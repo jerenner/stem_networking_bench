@@ -1383,3 +1383,18 @@ sensor_remap:
 * The dark frame is NOT converted: retake it after changing the map (burst files and the state carry `sensor_remap` name + hash).
 * GUI: Apply on restart tab -> Sensor map; it only offers maps the receiver lists (`state.sensor_remap.available`).
 * Tests: `tests/test_sensor_remap.py` (tables == GUI map, groups, C++ helper), `tests/test_sample_kernels.py` (emulated gather == NumPy).
+
+## Supervisor safety nets (restore last good, saved settings)
+
+* **Restore last good.** The supervisor snapshots the config every child is started with. After the child has answered the control endpoint for
+  `STEM_DAQIRI_STABLE_AFTER_SECONDS` (20 s) the snapshot becomes the *last good* config (`STEM_DAQIRI_LAST_GOOD_CONFIG`, default
+  `/tmp/stem_daqiri_last_good.yaml`). If a restarted child exits unexpectedly before that point (missing dark/mask file, GPU memory, invalid
+  combination ...), the supervisor restarts the last good config and reports it in `state.supervisor.restart_guard`
+  (`rolled_back`, `failure_id`, `failure`); the GUI shows a dialog once per failure. Decision logic: `supervisor/stem_restart_guard.h`
+  (`tests/test_restart_guard.cpp`); end-to-end with a fake child: `tests/supervisor_e2e/test_supervisor_rollback.py <supervisor binary>`
+  (build the supervisor with `-DSTEM_DAQIRI_HAVE_ZMQ`, needs yaml-cpp and zmq).
+* **Saved settings.** Set `STEM_DAQIRI_LAST_GOOD_CONFIG=/data/.runtime_state.yaml` (the burst folder) and the last good settings survive container
+  restarts: at start the supervisor copies the blocks `processor, bad_pixel_filter, burst_writer, thinned_stream, stem_rx, writer, num_receivers,
+  sensor_remap, receiver0..3` (override with `STEM_DAQIRI_PERSIST_KEYS`) from the saved file over the base YAML. Not restored when
+  `STEM_DAQIRI_FRESH=1`, when the marker `<saved file>.fresh` exists (consumed), or when the base YAML is newer than the saved file. If the
+  restored settings do not start, the base YAML is used and the saved file is kept as `.failed`.
