@@ -86,6 +86,36 @@ def flags_needed_for_stage_error(error: str) -> dict | None:
     return None
 
 
+def dark_mismatches(meta: dict | None, state: dict) -> list[str]:
+    """Differences between how the loaded dark was taken (dark_meta of the dark builder) and what the receiver is doing now.
+
+    A dark must be taken in the state the data is taken in: same bad-pixel filter state, same sensor map, same tile list. meta None =
+    the dark has no metadata (taken before this feature): no comparison possible."""
+    if not meta:
+        return []
+    out: list[str] = []
+    bp_now = (state.get("bad_pixel_filter") or {})
+    bp_dark = meta.get("bad_pixel_filter") or {}
+    if bp_dark and bp_now.get("available"):
+        if bool(bp_dark.get("enabled")) != bool(bp_now.get("enabled")):
+            out.append(f"the dark was taken with the bad-pixel filter {'ON' if bp_dark.get('enabled') else 'OFF'}, it is "
+                       f"{'ON' if bp_now.get('enabled') else 'OFF'} now")
+        elif bp_dark.get("enabled") and bp_dark.get("threshold") != bp_now.get("threshold"):
+            out.append(f"the dark was taken with filter threshold {bp_dark.get('threshold')}, it is {bp_now.get('threshold')} now")
+    map_dark = (meta.get("sensor_remap") or {}).get("name", "none")
+    map_now = (state.get("sensor_remap") or {}).get("name", "none")
+    if meta.get("sensor_remap") is not None and map_dark != map_now:
+        out.append(f"the dark was taken with sensor map '{map_dark}', the receiver uses '{map_now}' now: pixel order differs")
+    ctx = meta.get("context") or {}
+    tiles_dark = ctx.get("tile_ids")
+    root = state.get("effective_config") or {}
+    tiles_now = (root.get("stem_rx") or {}).get("expected_tile_ids")
+    if isinstance(tiles_dark, list) and isinstance(tiles_now, list) and sorted(tiles_dark) != sorted(tiles_now):
+        out.append(f"the dark was taken with {len(tiles_dark)} tiles, the receiver expects {len(tiles_now)} now "
+                   "(a masked region is not zero in the old dark)")
+    return out
+
+
 def leaf_paths(updates: dict, prefix: tuple = ()) -> dict[tuple, Any]:
     """{('processor', 'dark_frame_path'): '/x.h5', ...}: every non-dict value (lists are leaves)."""
     out: dict[tuple, Any] = {}

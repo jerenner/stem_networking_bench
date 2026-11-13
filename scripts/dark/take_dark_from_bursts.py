@@ -89,6 +89,7 @@ def main() -> None:
     ap.add_argument("--repair-neighbors", type=int, default=10)
     ap.add_argument("--edge-rows", type=int, default=32)
     ap.add_argument("--delete-bursts", action="store_true", help="remove the raw bursts after a successful dark")
+    ap.add_argument("--context", default="", help="JSON object from the GUI (tile ids, master-only, processor flags ...) stored in the dark's metadata")
     o = ap.parse_args()
 
     def fail(msg: str) -> None:
@@ -108,13 +109,24 @@ def main() -> None:
                 layout = read_row_layout_version(ds)
             except ValueError as error:
                 fail(str(error))
+            def attr_json(name):
+                value = ds.attrs.get(name)
+                if isinstance(value, bytes):
+                    value = value.decode(errors="replace")
+                try:
+                    return json.loads(value) if value else None
+                except (TypeError, ValueError):
+                    return None
+            stage_attr = ds.attrs.get("processing_stage")
+            burst_meta = {"burst_stage": stage_attr.decode() if isinstance(stage_attr, bytes) else stage_attr,
+                          "bad_pixel_filter": attr_json("bad_pixel_filter"), "sensor_remap": attr_json("sensor_remap")}
             cov = frame_coverage(ds)
             best = float(cov.max())
             sel = np.flatnonzero(cov >= best - o.coverage_tolerance) if best > 0 else np.array([], dtype=int)
             bursts.append({"path": p, "coverage": best, "frames": sel, "n": int(ds.shape[0]),
                            "first_frame": int(ds.attrs.get("first_frame", -1)),
                            "receiver_id": int(ds.attrs.get("receiver_id", -1)), "row_flips": row_flips,
-                           "layout": layout})
+                           "layout": layout, "meta": burst_meta})
     if len({(b["row_flips"], b["layout"]) for b in bursts}) > 1:
         fail("bursts disagree on row orientation: " + ", ".join(
             f"{os.path.basename(b['path'])} {b['row_flips']} v{b['layout']}" for b in bursts))
@@ -164,7 +176,13 @@ def main() -> None:
                      int(src["frames"][0]), shape, o.blinker_std_threshold, o.repair_neighbors, o.edge_rows,
                      repaired, unrepaired, "/dark_stddev", "/blinker_mask", "/valid_pixel_mask", "/raw_dark_mean",
                      "gzip", row_flips=src["row_flips"], row_layout_version=src["layout"])
+    try:
+        context = json.loads(o.context) if o.context else {}
+    except ValueError:
+        context = {}
+    dark_meta = {**src["meta"], "context": context, "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     summary = {
+        "dark_meta": dark_meta,
         "ok": True, "stamp": o.stamp, "host": socket.gethostname(), "host_path": str(out),
         "container_path": f"{o.container_dir.rstrip('/')}/{out.name}", "note": o.note,
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -179,8 +197,9 @@ def main() -> None:
     }
     with h5py.File(out, "a") as f:
         for k, v in summary.items():
-            if k not in ("bursts", "frame_indices_skipped") and v is not None:
+            if k not in ("bursts", "frame_indices_skipped", "dark_meta") and v is not None:
                 f["/processed"].attrs[f"take_dark_{k}"] = v
+        f["/processed"].attrs["dark_meta_json"] = json.dumps(dark_meta)
         f["/processed"].attrs["take_dark_summary_json"] = json.dumps(summary)
     with open(o.archive_dir.expanduser() / "index.jsonl", "a") as f:
         f.write(json.dumps(summary) + "\n")

@@ -245,5 +245,27 @@ class FlagsNeededTest(unittest.TestCase):
         self.assertIsNone(ro.flags_needed_for_stage_error(""))
 
 
+class DarkMismatchTest(unittest.TestCase):
+    META = {"bad_pixel_filter": {"enabled": True, "threshold": 0}, "sensor_remap": {"name": "none"},
+            "context": {"tile_ids": list(range(30))}}
+
+    @staticmethod
+    def state(filt=True, thr=0, remap="none", tiles=30):
+        return {"bad_pixel_filter": {"available": True, "enabled": filt, "threshold": thr},
+                "sensor_remap": {"name": remap}, "effective_config": {"stem_rx": {"expected_tile_ids": list(range(tiles))}}}
+
+    def test_matching_state_is_silent(self):
+        self.assertEqual(ro.dark_mismatches(self.META, self.state()), [])
+
+    def test_no_metadata_no_comparison(self):
+        self.assertEqual(ro.dark_mismatches(None, self.state(filt=False)), [])
+
+    def test_each_difference_is_reported(self):
+        self.assertIn("filter ON", ro.dark_mismatches(self.META, self.state(filt=False))[0])
+        self.assertIn("threshold", ro.dark_mismatches(self.META, self.state(thr=64))[0])
+        self.assertIn("sensor map", ro.dark_mismatches(self.META, self.state(remap="10c-site1-H5"))[0])
+        self.assertIn("with 30 tiles, the receiver expects 60", ro.dark_mismatches(self.META, self.state(tiles=60))[0])
+
+
 if __name__ == "__main__":
     unittest.main()

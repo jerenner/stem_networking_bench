@@ -2141,7 +2141,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self,
             "Take dark",
             "Is the camera dark (no beam)?\n\nA dark is only valid while the FPGA boards are "
-            "not restarted, resynced or re-aligned between the dark and the data.",
+            "not restarted, resynced or re-aligned between the dark and the data."
+            + ("" if (state.get("bad_pixel_filter") or {}).get("enabled") or not (state.get("bad_pixel_filter") or {}).get("available")
+               else "\n\nWARNING: the bad-pixel filter is OFF, so this dark is built from UNFILTERED samples. Data taken later with the "
+                    "filter ON will not match it (switch the filter on first for filtered data)."),
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
@@ -2149,8 +2152,12 @@ class MainWindow(QtWidgets.QMainWindow):
         container_dir = self.dark_options["container_dir"].rstrip("/")
         # With the bad-pixel filter on, the dark must be built from the SAME filtered samples the live data go through.
         burst_stage = "raw_filtered" if (state.get("bad_pixel_filter") or {}).get("enabled") else "raw"
+        tiles_now = (state.get("effective_config", {}).get("stem_rx") or {}).get("expected_tile_ids")
         self.dark_job = {
             "stage": "capturing",
+            "context": {"tile_ids": tiles_now if isinstance(tiles_now, list) else None, "master_only": bool(self.master_only),
+                        "subtract_dark_frame": bool((state.get("processor_state") or {}).get("subtract_dark_frame")),
+                        "apply_blr_correction": bool((state.get("processor_state") or {}).get("apply_blr_correction"))},
             "burst_stage": burst_stage,
             "stamp": stamp,
             "started": time.monotonic(),
@@ -2213,6 +2220,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         path = f"{o['container_dir'].rstrip('/')}/{name}"
+        meta = self._archived_dark_meta(o, archive, name)
+        mismatch = receiver_ops.dark_mismatches(meta, getattr(self, "last_state", None) or {})
+        if meta is None or mismatch:
+            more = QtWidgets.QMessageBox.question(
+                self, "Load archived dark",
+                ("This dark has no recorded metadata (taken before it was recorded): its filter state, tiles and sensor map are unknown."
+                 if meta is None else "WARNING:\n- " + "\n- ".join(mismatch))
+                + "\n\nLoad it anyway?")
+            if more != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+        self.dark_meta = meta
         self.dark_job = {"stage": "loading", "stamp": name, "container_path": path}
         self.board_restarts_at_dark = self._board_restart_counts()
         self.aligned_since_dark = False
@@ -2220,6 +2238,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dark_button.setEnabled(False)
         self._dark_status(f"Loading {path}")
         self._send_dark_load(path, self.dark_job)
+
+    @staticmethod
+    def _archived_dark_meta(o: dict, archive: str, name: str) -> dict | None:
+        """dark_meta of an archived dark from the archive's index.jsonl (None if it has none / cannot be read)."""
+        stamp = name[len("dark_"):-len(".h5")] if name.startswith("dark_") and name.endswith(".h5") else name
+        try:
+            run = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o["host"],
+                 f"grep -h {shlex.quote(chr(34) + 'stamp' + chr(34) + ': ' + chr(34) + stamp + chr(34))} {archive}/index.jsonl | tail -1"],
+                capture_output=True, text=True, timeout=30,
+            )
+            line = run.stdout.strip().splitlines()[-1] if run.stdout.strip() else ""
+            return json.loads(line).get("dark_meta") if line else None
+        except Exception:  # pragma: no cover - environment dependent
+            return None
 
     def _send_dark_load(self, path: str, job: dict) -> None:
         """Load a dark into the receiver: at runtime (no restart) when the receiver allows it, else stage it for a restart."""
@@ -2294,6 +2327,7 @@ class MainWindow(QtWidgets.QMainWindow):
             f" --bursts {shlex.quote(pattern)}"
             f" --archive-dir {archive} --container-dir {shlex.quote(o['container_dir'])}"
             f" --stamp {job['stamp']} --note {shlex.quote(self.dark_note.text())}"
+            f" --context {shlex.quote(json.dumps(job.get('context') or {}))}"
             + ("" if self.dark_keep_raw.isChecked() else " --delete-bursts")
         )
         try:
@@ -2332,17 +2366,23 @@ class MainWindow(QtWidgets.QMainWindow):
                 f" +- {result['residual_noise']:.2f}"
             )
         job["container_path"] = result["container_path"]
+        job["dark_meta"] = result.get("dark_meta")
+        mismatch = receiver_ops.dark_mismatches(job["dark_meta"], getattr(self, "last_state", None) or {})
+        runtime = self.runtime_flags_available()
         answer = QtWidgets.QMessageBox.question(
             self,
             "Load new dark?",
             f"Dark {job['stamp']} archived:\n\n{summary}\n\n"
-            "Restart RX now with this dark? (about 1 min without data)",
+            + ("WARNING:\n- " + "\n- ".join(mismatch) + "\n\n" if mismatch else "")
+            + ("Load it into the running receiver now? (no restart)" if runtime
+               else "Restart RX now with this dark? (about 1 min without data)"),
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             self._dark_finish(f"Archived, not loaded:\n{summary}")
             return
         job["stage"] = "loading"
         self._dark_status(f"Loading:\n{summary}")
+        self.dark_meta = job["dark_meta"]
         self._send_dark_load(result["container_path"], job)
 
     CAMERA_LABELS = {"camera.power_up": "CAMERA POWER UP", "detector.resync": "ADC RESYNC",
@@ -2567,6 +2607,9 @@ class MainWindow(QtWidgets.QMainWindow):
             text = "Frame alignment changed since this dark was taken: take a new dark."
         else:
             text = ""
+        mismatch = receiver_ops.dark_mismatches(getattr(self, "dark_meta", None), getattr(self, "last_state", None) or {})
+        if mismatch:
+            text = (text + "\n" if text else "") + "Dark vs current settings: " + "; ".join(mismatch) + " -> take a new dark."
         self.dark_warning.setText(text)
         self.dark_warning.setVisible(bool(text))
 
@@ -3505,6 +3548,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_bad_pixel_status(state)
         self.update_processing_status(state)
         self.update_mode_badge(state)
+        self._update_dark_warning()
         for button in self.burst_live_buttons:
             button.setEnabled(burst_available and running)
             if not running:
