@@ -137,7 +137,9 @@ def run_capture_set(call: Callable[[dict], dict], spec: list[tuple[str, int]], f
             sleep(poll)
         after_number = int(burst.get("next_capture_number", before_number))
         numbers = list(range(before_number, after_number))
+        # the thresholded stage keeps values above these (ZLP columns 0-767 / core); the set does not change them
         entry = {"stage": stage, "count": count, "burst_numbers": numbers, "files_written": written,
+                 "burst_threshold": dict(burst.get("threshold") or {}),
                  "started_s": started, "finished_s": clock(),
                  "files": [filepath_template.replace("{capture}", str(n)).replace("{stage}", stage).replace("{receiver}", str(r))
                            for n in numbers for r in range(receivers)],

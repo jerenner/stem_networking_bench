@@ -17,7 +17,8 @@ class FakeReceiver:
                                 "dark_path": "/data/darks/d.h5", "dark_loaded_unix": 1},
             "bad_pixel_filter": {"available": filter_available, "enabled": False, "threshold": 0, "radius": 2},
             "burst_writer": {"capability_enabled": True, "armed": False, "busy": False, "processing_stage": "raw",
-                             "output_float32": False, "next_capture_number": 100, "stats": {"captures_written": 0}},
+                             "output_float32": False, "next_capture_number": 100, "stats": {"captures_written": 0},
+                             "threshold": {"zlp": 5.0, "core_loss": 12.5}},
             "effective_config": {"num_receivers": receivers, "stem_rx": {"expected_tile_ids": [1, 2, 3]}},
             "sensor_remap": {"name": "none"},
         }
@@ -76,6 +77,7 @@ class CaptureSetTest(unittest.TestCase):
         self.assertTrue(r.s["bad_pixel_filter"]["enabled"])                       # switched on for raw_filtered
         self.assertTrue(r.s["processor_state"]["apply_blr_correction"])            # switched on for dark_blr
         self.assertEqual(m["entries"][2]["files"][:2], ["/data/b_rx0_105_dark_blr.h5", "/data/b_rx1_105_dark_blr.h5"])
+        self.assertEqual(m["entries"][0]["burst_threshold"], {"zlp": 5.0, "core_loss": 12.5})   # recorded for the thresholded stage
         self.assertEqual(m["receiver_after"]["tile_ids"], [1, 2, 3])
         self.assertFalse(r.s["burst_writer"]["armed"])
 
