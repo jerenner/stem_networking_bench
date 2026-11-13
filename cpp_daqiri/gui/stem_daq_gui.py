@@ -40,6 +40,7 @@ import doeels_site  # noqa: E402  (site/*.json: hosts, endpoints, board cabling)
 import tile_ids  # noqa: E402  (FPGA tile masks <-> receiver expected_tile_ids)
 import receiver_ops  # noqa: E402  (minimal, verified receiver changes; diff of the restart tab)
 import acquisition_modes  # noqa: E402  (named acquisition modes: plan + badge)
+import capture_set  # noqa: E402  (N bursts per stage + manifest)
 import netbooter  # noqa: E402  (AC power switch of the HTG boards: power cycle before bring-up)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
@@ -490,6 +491,7 @@ class MainWindow(QtWidgets.QMainWindow):
     dark_result = QtCore.Signal(object)
     board_result = QtCore.Signal(object)
     save_message = QtCore.Signal(str)
+    capture_set_done = QtCore.Signal()
 
     def __init__(
         self,
@@ -529,6 +531,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.control_endpoint = control_endpoint
         self.board_result.connect(self.on_board_result)
         self.save_message.connect(lambda text: self.statusBar().showMessage(text, 20000))
+        self.capture_set_done.connect(lambda: self.capture_set_button.setEnabled(True))
         self.setWindowTitle(
             "STEM DAQ Control" if controls_only else "STEM DAQ Console"
         )
@@ -967,6 +970,19 @@ class MainWindow(QtWidgets.QMainWindow):
         modes_form.addRow(self.mode_button)
         layout.addWidget(modes_box)
         self._mode_queue: list[dict] = []
+
+        sets_box = QtWidgets.QGroupBox("Capture set (N bursts per stage, with manifest)")
+        sets_form = QtWidgets.QFormLayout(sets_box)
+        self.capture_set_spec = add_row(sets_form, "Stages", QtWidgets.QLineEdit(
+            "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"))
+        self.capture_set_spec.setToolTip(
+            "stage:count, comma separated. Dark subtraction / BLR / the bad-pixel filter are switched on where a stage needs them "
+            "(float mode needed). Writes a manifest (burst numbers per stage, flags, dark, sensor map, tiles) next to the bursts "
+            "(<burst folder>/capture_sets) and in capture_sets/ beside the GUI.")
+        self.capture_set_button = QtWidgets.QPushButton("Run capture set")
+        self.capture_set_button.clicked.connect(self.run_capture_set_clicked)
+        sets_form.addRow(self.capture_set_button)
+        layout.addWidget(sets_box)
 
         bad_pixel = QtWidgets.QGroupBox("Bad-pixel filter (raw samples, before every other step)")
         bp_form = QtWidgets.QFormLayout(bad_pixel)
@@ -1897,6 +1913,57 @@ class MainWindow(QtWidgets.QMainWindow):
             },
         }
         self.send_control("apply_bad_pixel", request)
+
+    def run_capture_set_clicked(self) -> None:
+        state = getattr(self, "last_state", None)
+        if not state or not self.acquisition_running:
+            QtWidgets.QMessageBox.warning(self, "Capture set", "The receiver must be running (state not read yet).")
+            return
+        if self.dark_job is not None:
+            QtWidgets.QMessageBox.warning(self, "Capture set", "A dark is being taken or loaded; wait until it finishes.")
+            return
+        try:
+            spec = capture_set.parse_spec(self.capture_set_spec.text())
+        except capture_set.CaptureSetError as error:
+            QtWidgets.QMessageBox.warning(self, "Capture set", str(error))
+            return
+        problems = capture_set.check_possible(state, spec)
+        if problems:
+            QtWidgets.QMessageBox.warning(self, "Capture set not possible", "Nothing was taken:\n\n- " + "\n- ".join(problems))
+            return
+        total = sum(count for _, count in spec)
+        answer = QtWidgets.QMessageBox.question(
+            self, "Capture set",
+            f"Take {total} burst(s): " + ", ".join(f"{stage} x{count}" for stage, count in spec)
+            + ".\n\nDark subtraction, BLR and the bad-pixel filter are switched on where a stage needs them and stay on afterwards; "
+              "the burst writer is left disarmed. Continue?")
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        template = (state.get("burst_writer") or {}).get("filepath_template") or self.burst_path.text().strip()
+        self.capture_set_button.setEnabled(False)
+        threading.Thread(target=self._run_capture_set, args=(spec, template, self.remote_burst_folder()), daemon=True).start()
+
+    def _run_capture_set(self, spec, template: str, remote) -> None:
+        try:
+            manifest = capture_set.run_capture_set(
+                lambda request: self._control_call(request, 8000), spec, template,
+                log=lambda text: self.save_message.emit("Capture set: " + text))
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            name = f"capture_set_{stamp}.json"
+            folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_sets")
+            os.makedirs(folder, exist_ok=True)
+            data = capture_set.manifest_json(manifest).encode()
+            with open(os.path.join(folder, name), "wb") as handle:
+                handle.write(data)
+            numbers = ", ".join(f"{e['stage']} {e['burst_numbers'][0]}-{e['burst_numbers'][-1]}" for e in manifest["entries"] if e["burst_numbers"])
+            self.save_message.emit(f"Capture set done ({numbers}); manifest {name} saved in {folder}")
+            if remote is not None:
+                remote_folder = remote[1].rsplit("/", 1)[0] + "/capture_sets"
+                self._upload_saves((remote[0], remote_folder), {name: data})
+        except Exception as error:  # pragma: no cover - needs a receiver
+            self.save_message.emit(f"Capture set FAILED: {error}")
+        finally:
+            self.capture_set_done.emit()
 
     def update_mode_badge(self, state: dict) -> None:
         self.mode_badge.setText(acquisition_modes.badge(state))
