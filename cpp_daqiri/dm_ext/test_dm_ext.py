@@ -372,5 +372,74 @@ class LoopbackTests(unittest.TestCase):
             sock.close(0)
 
 
+class ReceiverRemapTests(unittest.TestCase):
+    """The receiver's own sensor remap (thinned metadata `sensor_remap`) wins over the viewer's map: never map twice."""
+
+    def frame(self, remap=None):
+        source = np.arange(cm.FRAME_SHAPE[0] * cm.FRAME_SHAPE[1], dtype=np.float32).reshape(cm.FRAME_SHAPE)
+        _topic, metadata, arrays = decode_product(product_parts(source))
+        if remap is not None:
+            metadata["sensor_remap"] = remap
+        return source, metadata, arrays
+
+    def own_map(self):
+        return {"columns": np.arange(cm.FRAME_SHAPE[1])[::-1].copy(), "row_ops": {}, "zlp_sum_passes": False}
+
+    def test_effective_map_rules(self):
+        own = self.own_map()
+        on = {"name": "10c-site1-H5", "enabled": True, "hash": "x"}
+        self.assertEqual(cm.effective_map({"sensor_remap": on}, own), ("receiver:10c-site1-H5", cm.RECEIVER_MAPPED))
+        self.assertEqual(cm.effective_map({"sensor_remap": {"name": "none", "enabled": False}}, own), ("gui", own))
+        self.assertEqual(cm.effective_map({}, None), ("off", None))
+        self.assertEqual(cm.effective_map(None, own), ("gui", own))
+
+    def test_receiver_remap_wins_over_own_map(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map())
+        source, metadata, arrays = self.frame({"name": "10c-site1-H5", "enabled": True})
+        viewer.display(metadata, arrays)
+        shown = dm.images[0].array
+        self.assertEqual(shown.shape, (1024, 3264))
+        np.testing.assert_allclose(shown[:, :192], source[:, :768].reshape(1024, 4, 192).mean(axis=1))
+        np.testing.assert_array_equal(shown[:, 192:], source[:, 768:])
+        self.assertEqual(viewer.last_map_label, "receiver:10c-site1-H5")
+        viewer.release()
+
+    def test_own_map_used_when_receiver_does_not_remap(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map())
+        source, metadata, arrays = self.frame({"name": "none", "enabled": False})
+        viewer.display(metadata, arrays)
+        np.testing.assert_array_equal(dm.images[0].array, source[:, ::-1])
+        self.assertEqual(viewer.last_map_label, "gui")
+        viewer.release()
+
+    def test_off_shows_receiver_order(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=cm.select_map("off"))
+        source, metadata, arrays = self.frame()
+        viewer.display(metadata, arrays)
+        np.testing.assert_array_equal(dm.images[0].array, source)
+        self.assertEqual(viewer.last_map_label, "off")
+        viewer.release()
+
+    def test_map_change_opens_a_new_image_and_keeps_the_old(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm, ("representative",))
+        _s, metadata, arrays = self.frame()
+        viewer.display(metadata, arrays)
+        viewer.display(metadata, arrays)
+        self.assertEqual(len(dm.images), 1)
+        _s, metadata, arrays = self.frame({"name": "10c", "enabled": True})
+        viewer.display(metadata, arrays)
+        self.assertEqual(len(dm.images), 2)
+        self.assertEqual(dm.images[0].array.shape, cm.FRAME_SHAPE)
+        self.assertEqual(dm.images[1].array.shape, (1024, 3264))
+        viewer.display(metadata, arrays)
+        self.assertEqual(len(dm.images), 2)
+        self.assertGreaterEqual(dm.images[1].updates, 1)
+        viewer.release()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,8 +17,10 @@ import numpy as np
 STREAM_ENDPOINT = "tcp://127.0.0.1:15556"
 # Extension: more receivers (e.g. the second IGX forwarded to another local port). The first entry is STREAM_ENDPOINT.
 EXTRA_STREAM_ENDPOINTS = ("tcp://127.0.0.1:15566",)
-# Extension: display in physical sensor order with the same map as the Qt GUI ("10c"), or None for the receiver order.
-COLUMN_MAP = "10c"
+# Extension: map used ONLY when the receiver does not remap the frames itself (the thinned metadata `sensor_remap` is
+# absent/disabled, e.g. the mock DAQ or a receiver started with map "none"): "10c" (LBNL), "10c-site1-H5" (site) or "off".
+# When the receiver reports its own remap, no map is applied here (it would map the frames twice).
+COLUMN_MAP = "off"
 # Extension: orchestration sidecar (stem_ops_sidecar.py on this machine). Set ENABLE_OPS False for Josh's original behaviour.
 ENABLE_OPS = True
 OPS_ENDPOINT = "tcp://127.0.0.1:15600"
@@ -54,7 +56,7 @@ def _add_module_directory():
 _add_module_directory()
 try:
     from stem_stream_protocol import decode_product  # noqa: E402
-    from stem_column_map import apply_column_map, select_map  # noqa: E402
+    from stem_column_map import apply_column_map, effective_map, select_map  # noqa: E402
     from stem_dm_control import (  # noqa: E402
         DMControlBridge,
         DMPersistentTagStore,
@@ -88,6 +90,10 @@ class DMImageWindow(object):
         self._array = self._image.GetNumArray()
         self._title = title
 
+    @property
+    def shape(self):
+        return self._array.shape
+
     def update(self, title, array):
         if array.shape != self._array.shape:
             raise ValueError(
@@ -117,6 +123,7 @@ class DigitalMicrographViewer(object):
         self._column_map = column_map
         self._display_products = tuple(display_products)
         self._windows = {}
+        self.last_map_label = "off"
 
     @staticmethod
     def _title(metadata, product_name):
@@ -127,6 +134,7 @@ class DigitalMicrographViewer(object):
 
     def display(self, metadata, arrays):
         receiver = int(metadata.get("receiver_id", -1))
+        label, column_map = effective_map(metadata, self._column_map)
         updated = 0
         for product_name in self._display_products:
             if product_name not in arrays:
@@ -134,12 +142,19 @@ class DigitalMicrographViewer(object):
             key = (receiver, product_name)
             title = self._title(metadata, product_name)
             array = arrays[product_name]
-            if self._column_map is not None:
-                array = apply_column_map(array, self._column_map)
-            if key not in self._windows:
+            if column_map is not None:
+                array = apply_column_map(array, column_map)
+            window = self._windows.get(key)
+            if window is not None and window.shape != array.shape:
+                # The map changed (receiver restarted with another map, or GUI map toggled): a DM image cannot change size,
+                # so keep the old image on screen and open a new one.
+                window.release()
+                window = None
+            if window is None:
                 self._windows[key] = DMImageWindow(self._dm, title, array)
             else:
-                self._windows[key].update(title, array)
+                window.update(title, array)
+            self.last_map_label = label
             updated += 1
         return updated
 

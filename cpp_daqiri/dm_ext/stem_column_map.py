@@ -78,3 +78,25 @@ def select_map(name, maps=None):
         return None
     maps = load_column_maps() if maps is None else maps
     return maps.get(name)
+
+
+# Columns of a frame the RECEIVER already remapped (same as the Qt GUI's receiver_mapped_column_map): the four ZLP read
+# passes sit side by side in columns 0-767 and are only averaged for display (-> 192 + 3072 = 3264 columns).
+RECEIVER_MAPPED = {"columns": np.concatenate([np.arange(192), np.arange(768, FRAME_SHAPE[1])]),
+                   "row_ops": {}, "zlp_sum_passes": True}
+
+
+def receiver_mapped_map(remap_info):
+    """Display map for frames the receiver already remapped (metadata/state `sensor_remap`), else None."""
+    if isinstance(remap_info, dict) and remap_info.get("enabled"):
+        return RECEIVER_MAPPED
+    return None
+
+
+def effective_map(metadata, own_map):
+    """(label, map) used for one product: the receiver's own remap wins over our map, so a frame is never mapped twice."""
+    remap = (metadata or {}).get("sensor_remap")
+    mapped = receiver_mapped_map(remap)
+    if mapped is not None:
+        return "receiver:{}".format(remap.get("name", "?")), mapped
+    return ("gui" if own_map is not None else "off"), own_map
