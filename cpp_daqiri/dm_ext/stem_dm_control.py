@@ -34,6 +34,7 @@ OPS_ROOT = TAG_ROOT + ":Control:Ops"
 OPS_STATE_ROOT = TAG_ROOT + ":State:Ops"
 MODE_ROOT = TAG_ROOT + ":Control:Mode"
 MODE_STATE_ROOT = TAG_ROOT + ":State:Mode"
+DARK_STATE_ROOT = TAG_ROOT + ":State:Dark"
 
 STAGES = (
     "raw",
@@ -121,6 +122,15 @@ def build_request(command, tags):
         if value and not value.startswith("/"):  # a bare archive name: the sidecar copies it to every receiver host first
             return {"command": "ops.apply_dark", "name": value}
         return {"command": "ops.apply_dark", "path": value}
+    if command == "ops_take_dark":
+        return {"command": "ops.take_dark", "note": tags.get_string(_field(OPS_ROOT, "DarkNote"), ""),
+                "keep_raw": tags.get_bool(_field(OPS_ROOT, "DarkKeepRaw"), False)}
+    if command == "ops_load_new_dark":  # the dark the last Take dark archived
+        return {"command": "ops.load_dark", "name": tags.get_string(_field(OPS_STATE_ROOT, "DarkResultName"), "").strip()}
+    if command == "ops_load_archived_dark":
+        return {"command": "ops.load_dark", "name": tags.get_string(_field(OPS_ROOT, "ArchivedDark"), "").strip()}
+    if command == "ops_latest_dark":
+        return {"command": "ops.latest_dark"}
     if command == "ops_bringup":
         return {"command": "ops.bringup", "mask": tags.get_string(_field(OPS_ROOT, "Mask"), "0x03f00000").strip()}
 
@@ -291,6 +301,8 @@ def initialize_defaults(tags):
         ("string", _field(OPS_ROOT, "Stage"), "dark_subtracted"),
         ("string", _field(OPS_ROOT, "DarkPath"), "/data/darks/"),
         ("string", _field(OPS_ROOT, "Mask"), "0x03f00000"),
+        ("string", _field(OPS_ROOT, "DarkNote"), ""),
+        ("string", _field(OPS_ROOT, "ArchivedDark"), ""),
         ("long", _field(SCAN_ROOT, "PauseCount"), 200),
         ("long", _field(SCAN_ROOT, "ReadCount"), 1),
         ("long", _field(SCAN_ROOT, "PositionsX"), 1),
@@ -310,6 +322,9 @@ def initialize_defaults(tags):
         "float": tags.set_float,
         "long": tags.set_long,
     }
+    # A Take dark result belongs to the session that took it: never offer a stale one after a viewer restart.
+    for name in ("DarkResultName", "DarkResultSummary", "DarkLoadText"):
+        tags.set_string(_field(OPS_STATE_ROOT, name), "")
     for value_type, path, default in defaults:
         # Scalar Py_TagGroup access has no generic existence query. Strings use
         # a private sentinel; numeric defaults are harmless to refresh because
@@ -321,6 +336,25 @@ def initialize_defaults(tags):
         else:
             current = getters[value_type](path, default)
             setters[value_type](path, current)
+
+
+def publish_dark_state(tags, state):
+    """Loaded dark as the receiver reports it (Dark tab) + the warning text for the Take dark confirmation."""
+    proc = state.get("processor_state") or {}
+    eff = (state.get("effective_config") or {}).get("processor", {}) or {}
+    path = proc.get("dark_path") or eff.get("dark_frame_path") or ""
+    on = bool(proc.get("subtract_dark_frame", eff.get("subtract_dark_frame", False)))
+    loaded = proc.get("dark_loaded_unix")
+    bp = state.get("bad_pixel_filter") or {}
+    tags.set_string(_field(DARK_STATE_ROOT, "Path"), path or "none (all zeros)")
+    tags.set_string(_field(DARK_STATE_ROOT, "Subtracting"), "ON" if on else "off")
+    tags.set_string(_field(DARK_STATE_ROOT, "LoadedAt"),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(loaded)) if loaded and loaded > 1 else "at receiver start")
+    tags.set_string(_field(DARK_STATE_ROOT, "ReceiverWarning"), str(proc.get("dark_remap_warning") or ""))
+    tags.set_string(_field(DARK_STATE_ROOT, "FilterWarning"),
+                    "" if bp.get("enabled") or not bp.get("available") else
+                    "WARNING: the bad-pixel filter is OFF, so this dark is built from UNFILTERED samples. Data taken later with "
+                    "the filter ON will not match it (switch the filter on first for filtered data).")
 
 
 def compact_status(state):
@@ -541,6 +575,7 @@ class PersistentTagMailbox(object):
         self.tags.set_string(STATE_JSON, json.dumps(state, sort_keys=True))
         for name, value in status.items():
             self.tags.set_string(_field(TAG_ROOT + ":State", name.title()), value)
+        publish_dark_state(self.tags, state)
         self.tags.set_long(STATE_SEQUENCE, self.state_sequence)
 
     def publish_ops(self, response):
@@ -558,6 +593,31 @@ class PersistentTagMailbox(object):
                     lines.append("{}: {} stage={} dark={} tiles={}".format(
                         name, rx.get("lifecycle"), rx.get("stage"), "on" if rx.get("dark") else "off", rx.get("tiles")))
             tags.set_string(_field(OPS_STATE_ROOT, "Receivers"), " | ".join(lines))
+            mismatch, unknown = [], []
+            for name, rx in sorted(response["receivers"].items()):
+                if not rx.get("online"):
+                    continue
+                if not rx.get("dark_meta_known"):
+                    unknown.append(name)
+                mismatch += ["{}: {}".format(name, m) for m in rx.get("dark_mismatch", [])]
+            tags.set_string(_field(OPS_STATE_ROOT, "DarkMismatch"),
+                            "; ".join(mismatch) + (" -> take a new dark" if mismatch else "") if mismatch else
+                            ("dark metadata unknown on {} (no dark host / no record)".format(", ".join(unknown)) if unknown
+                             else "none: the dark matches the current settings"))
+            runtime = all(rx.get("runtime_switchable") for rx in response["receivers"].values() if rx.get("online"))
+            result = (response.get("operation") or {}).get("result") or {}
+            if result.get("name") and (response.get("operation") or {}).get("name") == "take_dark":
+                tags.set_string(_field(OPS_STATE_ROOT, "DarkResultName"), result["name"])
+                tags.set_string(_field(OPS_STATE_ROOT, "DarkResultSummary"), result.get("summary", "").replace("\n", " | "))
+                tags.set_string(_field(OPS_STATE_ROOT, "DarkLoadText"),
+                                "Dark {} archived:\n\n{}\n\n".format(result.get("stamp", ""), result.get("summary", ""))
+                                + ("WARNING:\n- " + "\n- ".join(result.get("mismatch", [])) + "\n\n" if result.get("mismatch") else "")
+                                + ("Load it into the running receiver(s) now? (no restart)" if runtime
+                                   else "Restart the receiver(s) now with this dark? (about 1 min without data)"))
+            tags.set_string(_field(OPS_STATE_ROOT, "ArchivedLoadText"),
+                            "Load this archived dark on every receiver?\n\n"
+                            + ("(no restart)" if runtime else "The receivers RESTART one after the other (about 1 min each).")
+                            + "\n\nOnly valid if the FPGA boards were not restarted, resynced or re-aligned since it was taken.")
             operation = response.get("operation", {})
             tags.set_string(_field(OPS_STATE_ROOT, "OperationName"), str(operation.get("name", "")))
             tags.set_string(_field(OPS_STATE_ROOT, "OperationState"), str(operation.get("state", "idle")))
@@ -566,6 +626,10 @@ class PersistentTagMailbox(object):
             tags.set_string(_field(OPS_STATE_ROOT, "Log"), "\n".join(operation.get("log", [])))
             tags.set_bool(_field(OPS_STATE_ROOT, "WriteAllowed"), bool(response.get("allow_write")))
             tags.set_string(_field(OPS_STATE_ROOT, "Message"), "")
+        elif "name" in response and "started" not in response:  # ops.latest_dark
+            tags.set_string(_field(OPS_STATE_ROOT, "NewestDark"), str(response["name"]))
+            tags.set_long(_field(OPS_STATE_ROOT, "NewestDarkSequence"), tags.get_long(_field(OPS_STATE_ROOT, "NewestDarkSequence"), 0) + 1)
+            tags.set_string(_field(OPS_STATE_ROOT, "Message"), "newest archived dark: {}".format(response["name"]))
         elif "automatic" in response:
             tags.set_string(_field(OPS_STATE_ROOT, "Plan"), "now master {} slave {}; automatic mask would be master {} slave {} ({} tiles expected)".format(
                 response["current"]["master"], response["current"]["slave"], response["automatic"]["master"],

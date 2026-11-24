@@ -14,6 +14,11 @@ Protocol (REQ/REP JSON on --listen, default tcp://127.0.0.1:15600):
   {"command":"ops.apply_dark","name":"dark_<stamp>.h5"}  -> same, but first copies that archive dark to every other receiver host (md5-checked)
   {"command":"ops.sync_tiles"}                   -> receivers expect exactly the tiles unmasked on the boards (restarts receivers)
   {"command":"ops.bringup","mask":"0x03f00000"}  -> runs scripts/fpga/tlbbtc_full_bringup.py (ping check, resync, mask, FIFO restart) and streams its log
+  {"command":"ops.take_dark","note":N,"keep_raw":B} -> Take dark on the first receiver, like the Qt GUI: arm one raw(_filtered) burst
+                                                    per receiver, wait until written, restore the burst settings, build + archive
+                                                    the dark on the dark host (ssh); result (summary, mismatches) in "operation"
+  {"command":"ops.load_dark","name":"dark_<stamp>.h5"} -> copy to every receiver host, then load it on every receiver: at runtime
+                                                    (no restart) when the receiver allows it, else stage + restart (Qt GUI semantics)
   {"command":"ops.abort"}                        -> ask a running operation to stop at its next step boundary
 Operations that change anything run in a worker thread; replies are immediate ({"ok":true,"started":name}) and progress is
 read with ops.status ("operation": state, step, log tail). One operation at a time.
@@ -28,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import threading
 import time
@@ -42,7 +48,37 @@ import receiver_ops  # noqa: E402
 import tile_ids  # noqa: E402
 
 STAGES = ("raw", "dark_subtracted", "dark_blr", "corrected", "thresholded")
-WRITE_COMMANDS = ("ops.set_stage", "ops.apply_dark", "ops.sync_tiles", "ops.bringup")
+WRITE_COMMANDS = ("ops.set_stage", "ops.apply_dark", "ops.sync_tiles", "ops.bringup", "ops.take_dark", "ops.load_dark")
+DARK_NAME = re.compile(r"dark_[0-9A-Za-z_\-]+\.h5")
+BURST_KEYS = ("processing_stage", "filepath_template", "dataset_name", "buckets_per_capture", "capture_count",
+              "rearm_after_write", "strict_complete", "threshold")  # the burst settings Take dark saves and restores
+
+
+def take_dark_problem(state):
+    """Why Take dark cannot start on this receiver state (same checks as the Qt GUI), or None."""
+    if not state.get("ok"):
+        return "receiver unreachable: {}".format(state.get("error", "no state"))
+    burst = state.get("burst_writer") or {}
+    running = (state.get("supervisor") or {}).get("acquisition_running", (state.get("acquisition") or {}).get("running"))
+    if not running or not burst.get("capability_enabled", True):
+        return "Acquisition must be running with the burst writer allocated."
+    if burst.get("armed") or burst.get("busy"):
+        return "A burst is armed or being written; wait or disarm it first."
+    runtime = bool((state.get("processor_state") or {}).get("runtime_switchable"))
+    if burst.get("output_float32") and not runtime:
+        return ("The receiver's burst output is float and it has no float mode, so raw dark bursts would be refused. "
+                "Switch to 'Dark acquisition' on the Mode tab (restarts the receiver with raw bursts), then Take dark again.")
+    return None
+
+
+def dark_summary(result):
+    """The Qt GUI's text for a built dark (on_dark_result)."""
+    text = (f"{result['container_path']}\n{result['frames_used']}/{result['frames_in_burst']} complete frames from "
+            f"{result['source_burst']}, coverage {result['coverage']:.3f}\n"
+            f"noise median {result['noise_median']:.2f}, p99 {result['noise_p99']:.1f}; blinkers {result['blinker_pixels']}")
+    if "residual_median" in result:
+        text += f"\ncheck vs {result['check_burst']}: residual {result['residual_median']:+.2f} +- {result['residual_noise']:.2f}"
+    return text
 BRINGUP_SCRIPT = os.path.abspath(os.path.join(HERE, "..", "..", "scripts", "fpga", "tlbbtc_full_bringup.py"))
 
 
@@ -51,23 +87,30 @@ class Operation:
         self.name, self.state, self.step, self.error = name, "running", "", ""
         self.log, self.abort = [], False
         self.started = time.time()
+        self.result = None  # operation-specific outcome (Take dark: the archived dark)
 
     def add(self, text):
         self.log.append(f"{time.strftime('%H:%M:%S')} {text}")
         self.step = text
 
     def view(self):
-        return {"name": self.name, "state": self.state, "step": self.step, "error": self.error, "log": self.log[-12:]}
+        return {"name": self.name, "state": self.state, "step": self.step, "error": self.error, "log": self.log[-12:],
+                "result": self.result}
 
 
 class OpsService:
     """receivers: {"rx": control_call, "aux": control_call}; read_regs(board) -> {"0x0420": int, "0x0421": int}."""
 
     def __init__(self, receivers, read_regs, allow_write=False, container_dark_dir="/data/darks",
-                 sleep=time.sleep, run_async=True, bringup_runner=None, site_path=None, dark_tools=None):
+                 sleep=time.sleep, run_async=True, bringup_runner=None, site_path=None, dark_tools=None,
+                 dark_options=None, dark_runner=None):
         self.receivers, self.read_regs, self.allow_write = dict(receivers), read_regs, allow_write
         self.container_dark_dir, self.sleep, self.run_async = container_dark_dir, sleep, run_async
         self.dark_tools = dark_tools  # (newest() -> name, copy(name, host_key)) or None
+        # Take dark: site dark options {"host","repo","archive_dir","container_dir"} and dark_runner(command, timeout) ->
+        # object with .stdout/.stderr (ssh to the dark host); None = Take dark unavailable
+        self.dark_options, self.dark_runner = dark_options, dark_runner
+        self._dark_meta_cache = {}  # container path -> (meta or None, time looked up)
         self.bringup_runner, self.site_path = bringup_runner or run_script_lines, site_path
         self.operation, self._cache, self.use_cache = None, None, False
         self._lock = threading.Lock()
@@ -88,14 +131,41 @@ class OpsService:
                 continue
             thinned, acq = state.get("thinned_stream", {}), state.get("acquisition", {})
             eff = state.get("effective_config", {})
+            dark_path = eff.get("processor", {}).get("dark_frame_path")
+            meta, known = self.dark_meta(dark_path)
             out[name] = {"online": True, "running": bool(acq.get("running")),
                          "lifecycle": state.get("supervisor", {}).get("state", "?"),
                          "stage": thinned.get("processing_stage"), "refresh_hz": thinned.get("total_refresh_hz"),
                          "dark": bool(eff.get("processor", {}).get("subtract_dark_frame")),
                          "dark_path": eff.get("processor", {}).get("dark_frame_path"),
-                         "tiles": len(eff.get("stem_rx", {}).get("expected_tile_ids", []) or [])}
+                         "tiles": len(eff.get("stem_rx", {}).get("expected_tile_ids", []) or []),
+                         "runtime_switchable": bool((state.get("processor_state") or {}).get("runtime_switchable")),
+                         "dark_meta_known": known,
+                         "dark_mismatch": receiver_ops.dark_mismatches(meta, state) if known else []}
         op = self.operation.view() if self.operation else {"name": "", "state": "idle", "step": "", "error": "", "log": []}
         return {"ok": True, "receivers": out, "operation": op, "allow_write": self.allow_write}
+
+    def dark_meta(self, container_path, retry_s=120.0):
+        """(dark_meta, known) of a dark from the archive's index.jsonl on the dark host (Qt GUI _archived_dark_meta), cached
+        per path; known False when there is no dark host, no record, or the host is unreachable (retried after retry_s)."""
+        if not container_path or not self.dark_runner or not self.dark_options:
+            return None, False
+        cached = self._dark_meta_cache.get(container_path)
+        if cached and (cached[0] is not None or time.time() - cached[1] < retry_s):
+            return cached[0], cached[0] is not None
+        name = os.path.basename(container_path)
+        stamp = name[len("dark_"):-len(".h5")] if DARK_NAME.fullmatch(name) else name
+        archive = self.dark_options["archive_dir"].rstrip("/")
+        needle = '"stamp": "{}"'.format(stamp)
+        meta = None
+        try:
+            run = self.dark_runner(f"grep -h {shlex.quote(needle)} {archive}/index.jsonl | tail -1", 30)
+            line = run.stdout.strip().splitlines()[-1] if run.stdout.strip() else ""
+            meta = json.loads(line).get("dark_meta") if line else None
+        except Exception:
+            meta = None
+        self._dark_meta_cache[container_path] = (meta, time.time())
+        return meta, meta is not None
 
     def refresh_cache(self):
         self._cache = self.status()
@@ -222,6 +292,122 @@ class OpsService:
             op.add("bring-up finished; frame alignment still needs the Qt GUI 'Align frames' (needs bursts)")
         return self._start("bringup", body)
 
+    def _primary(self):
+        name = next(iter(self.receivers))
+        return name, self.receivers[name]
+
+    def take_dark(self, note="", keep_raw=False, wait_s=90.0, poll_s=1.0):
+        """Take dark on the first receiver (the Qt GUI's take_dark + _dark_on_state + _run_dark_helper). Loading is a
+        separate, confirmed step (ops.load_dark)."""
+        if not self.dark_runner or not self.dark_options:
+            return {"ok": False, "error": "no dark host configured (site file 'dark' section) - Take dark unavailable"}
+        name, call = self._primary()
+        state = self._call(name, {"command": "get_state"})
+        problem = take_dark_problem(state)
+        if problem:
+            return {"ok": False, "error": problem}
+        o = self.dark_options
+
+        def body(op):
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            container_dir = o["container_dir"].rstrip("/")
+            bp = state.get("bad_pixel_filter") or {}
+            stage = "raw_filtered" if bp.get("enabled") else "raw"  # build from the same samples the live data go through
+            burst = state["burst_writer"]
+            proc = state.get("processor_state") or {}
+            tiles = (state.get("effective_config", {}).get("stem_rx") or {}).get("expected_tile_ids")
+            context = {"tile_ids": tiles if isinstance(tiles, list) else None, "master_only": None,
+                       "subtract_dark_frame": bool(proc.get("subtract_dark_frame")),
+                       "apply_blr_correction": bool(proc.get("apply_blr_correction"))}
+            receivers = int(state.get("effective_config", {}).get("num_receivers", 2))
+            baseline = int(burst["stats"]["captures_written"])
+            saved = {key: burst[key] for key in BURST_KEYS if key in burst}
+            op.add(f"{name}: capturing {stage} bursts ({stamp}), {receivers} expected")
+            reply = call({"command": "set_runtime", "burst_writer": {
+                "action": "arm", "processing_stage": stage,
+                "filepath_template": f"{container_dir}/raw/dark_{stamp}_rx{{receiver}}_{{capture}}_{{stage}}.h5",
+                "buckets_per_capture": 1, "capture_count": 1, "rearm_after_write": False, "strict_complete": False}})
+            if not reply.get("ok"):
+                raise RuntimeError(f"{name} refused the dark burst: {reply.get('error')}")
+            captured = False
+            try:
+                for _ in range(max(1, int(wait_s / poll_s))):
+                    if op.abort:
+                        op.add("aborted while capturing")
+                        return
+                    self.sleep(poll_s)
+                    now = self._call(name, {"command": "get_state"})
+                    b = now.get("burst_writer") or {}
+                    written = int((b.get("stats") or {}).get("captures_written", baseline)) - baseline
+                    if written >= receivers and not b.get("armed") and not b.get("busy"):
+                        captured = True
+                        break
+                if not captured:
+                    raise RuntimeError(f"only {written}/{receivers} bursts written in {wait_s:.0f} s")
+            finally:
+                if not captured:  # settings are accepted only while the burst writer is idle
+                    self._call(name, {"command": "set_runtime", "burst_writer": {"action": "abort"}})
+                restored = self._call(name, {"command": "set_runtime", "burst_writer": dict(saved)})
+                op.add("burst settings restored" if restored.get("ok") else f"burst settings NOT restored: {restored.get('error')}")
+            archive = o["archive_dir"].rstrip("/")
+            pattern = f"{archive}/raw/dark_{stamp}_rx*_{stage}.h5"
+            context_arg = f" --context {shlex.quote(json.dumps(context))}"
+            cmd = (f"cd {o['repo']} && python3 -m scripts.dark.take_dark_from_bursts --bursts {shlex.quote(pattern)}"
+                   f" --archive-dir {archive} --container-dir {shlex.quote(o['container_dir'])} --stamp {stamp}"
+                   f" --note {shlex.quote(str(note))}" + context_arg + ("" if keep_raw else " --delete-bursts"))
+            op.add(f"building dark {stamp} on {o['host']} (up to 5 min)")
+            try:
+                run = self.dark_runner(cmd, 300)
+                if "unrecognized arguments: --context" in (run.stderr or ""):  # older dark builder on the host
+                    run = self.dark_runner(cmd.replace(context_arg, ""), 300)
+            except Exception as error:
+                raise RuntimeError(f"dark host {o['host']} unreachable: {error}")
+            lines = (run.stdout or "").strip().splitlines()
+            try:
+                result = json.loads(lines[-1]) if lines else {"ok": False, "error": (run.stderr or "").strip()[-400:] or "no output"}
+            except ValueError:
+                result = {"ok": False, "error": lines[-1][-400:]}
+            if not result.get("ok"):
+                raise RuntimeError(f"dark build failed: {result.get('error')}")
+            now = self._call(name, {"command": "get_state"})
+            self._dark_meta_cache[result["container_path"]] = (result.get("dark_meta"), time.time())
+            op.result = {"name": os.path.basename(result["container_path"]), "container_path": result["container_path"],
+                         "stamp": stamp, "summary": dark_summary(result),
+                         "mismatch": receiver_ops.dark_mismatches(result.get("dark_meta"), now if now.get("ok") else {})}
+            op.add(f"dark {op.result['name']} archived, NOT loaded yet (Load new dark)")
+        return self._start("take_dark", body)
+
+    def load_dark(self, name):
+        """Load an archived dark on every receiver: copy it to each receiver host (dark_tools), then at runtime when the
+        receiver has float mode, else stage + restart, one receiver at a time (the Qt GUI's _send_dark_load)."""
+        name = str(name).strip()
+        if not DARK_NAME.fullmatch(name):
+            return {"ok": False, "error": "dark name must look like dark_<stamp>.h5"}
+        path = f"{self.container_dark_dir}/{name}"
+        processor = {"subtract_dark_frame": True, "dark_frame_path": path, "dark_frame_dataset": "/processed"}
+
+        def body(op):
+            if self.dark_tools:
+                for host in self.receivers:
+                    op.add(f"{host}: copying {name}")
+                    self.dark_tools[1](name, host)
+            for host, call in self.receivers.items():
+                if op.abort:
+                    op.add("aborted before " + host)
+                    return
+                state = self._call(host, {"command": "get_state"})
+                if (state.get("processor_state") or {}).get("runtime_switchable"):
+                    reply = self._call(host, {"command": "set_runtime", "processor": dict(processor)})
+                    if not reply.get("ok"):
+                        raise RuntimeError(f"{host} refused the dark: {reply.get('error')}")
+                    op.add(f"{host}: loaded {path} (no restart); dark subtraction ON")
+                else:
+                    op.add(f"{host}: staging {path} and restarting the receiver (about 1 min)")
+                    receiver_ops.stage_and_restart(call, {"processor": dict(processor)},
+                                                   log=lambda t, n=host: op.add(f"{n}: {t}"), sleep=self.sleep)
+                    op.add(f"{host}: running with {path}")
+        return self._start("load_dark", body)
+
     def abort(self):
         if self.operation and self.operation.state == "running":
             self.operation.abort = True
@@ -247,6 +433,10 @@ class OpsService:
                 return self.sync_tiles()
             if command == "ops.bringup":
                 return self.bringup(request.get("mask", "0x03f00000"))
+            if command == "ops.take_dark":
+                return self.take_dark(request.get("note", ""), bool(request.get("keep_raw", False)))
+            if command == "ops.load_dark":
+                return self.load_dark(request.get("name", ""))
             if command == "ops.abort":
                 return self.abort()
         except Exception as error:
@@ -287,6 +477,17 @@ def site_dark_tools(site):
     """(newest, copy) bound to the site's dark host; copy_dark checks md5 and is a no-op for the dark host itself."""
     import apply_dark as ad
     return (lambda: ad.newest_dark(site)), (lambda name, host: ad.copy_dark(site, name, host))
+
+
+def site_dark_runner(site):
+    """(dark options, runner(command, timeout)) for Take dark: commands run on the site's dark host (ssh, or locally)."""
+    import site_ops
+    try:
+        options = site.dark_options()
+        host_key = site.dark["host"]
+    except Exception:  # site without a dark section
+        return None, None
+    return options, (lambda command, timeout: site_ops.run_on(site, host_key, command, timeout=timeout))
 
 
 def site_read_regs(site):
@@ -333,7 +534,9 @@ def main(argv=None):
         receivers[name] = zmq_control_call(endpoint)
     import doeels_site
     site = doeels_site.load(args.site)
-    serve(OpsService(receivers, site_read_regs(site), allow_write=args.allow_write, site_path=args.site, dark_tools=site_dark_tools(site)), args.listen)
+    dark_options, dark_runner = site_dark_runner(site)
+    serve(OpsService(receivers, site_read_regs(site), allow_write=args.allow_write, site_path=args.site,
+                     dark_tools=site_dark_tools(site), dark_options=dark_options, dark_runner=dark_runner), args.listen)
 
 
 if __name__ == "__main__":

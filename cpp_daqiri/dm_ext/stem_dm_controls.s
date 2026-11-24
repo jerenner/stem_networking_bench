@@ -75,6 +75,9 @@ class STEMDAQControlPalette : UIFrame
     number tickTask;          // periodic main-thread task: refreshes the read-only status fields every 0.5 s
     number modeWaitSequence;  // request sequence of a queued mode_preview whose reply the tick is waiting for (0 = none)
     number modeWaitTicks;
+    number newestWaiting;     // "Fill in newest" queued: copy the reply into the archived-dark field once
+    number newestWaitSequence;
+    number newestWaitTicks;
 
     void RequestViewerStop(object self)
     {
@@ -266,10 +269,97 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("mode-message", "Reading the receiver state...");
     }
 
+    void RefreshDark(object self)
+    {
+        string dark = STEMRoot() + ":State:Dark:";
+        string ops = STEMRoot() + ":State:Ops:";
+        self.DLGValue("dark-path", STEMReadString(dark + "Path", "state not read yet"));
+        self.DLGValue("dark-subtracting", STEMReadString(dark + "Subtracting", ""));
+        self.DLGValue("dark-loaded-at", STEMReadString(dark + "LoadedAt", ""));
+        self.DLGValue("dark-rx-warning", STEMReadString(dark + "ReceiverWarning", ""));
+        self.DLGValue("dark-mismatch", STEMReadString(ops + "DarkMismatch", "unknown (no ops sidecar reply yet)"));
+        string opName = STEMReadString(ops + "OperationName", "");
+        string opState = "";
+        string opStep = "";
+        if (opName == "take_dark" || opName == "load_dark")
+        {
+            opState = opName + ": " + STEMReadString(ops + "OperationState", "");
+            opStep = STEMReadString(ops + "OperationStep", "");
+            string opError = STEMReadString(ops + "OperationError", "");
+            if (opError != "") opStep = opError;
+        }
+        self.DLGValue("dark-op-state", opState);
+        self.DLGValue("dark-op-step", opStep);
+        self.DLGValue("dark-result", STEMReadString(ops + "DarkResultSummary", ""));
+        if (newestWaiting)
+        {
+            if (STEMReadNumber(ops + "NewestDarkSequence", 0) > newestWaitSequence)
+            {
+                newestWaiting = 0;
+                self.DLGValue("dark-archived", STEMReadString(ops + "NewestDark", ""));
+            }
+            else
+            {
+                newestWaitTicks = newestWaitTicks + 1;
+                if (newestWaitTicks > 20) newestWaiting = 0;
+            }
+        }
+    }
+
+    void OnTakeDark(object self)
+    {
+        taggroup tags = GetPersistentTagGroup();
+        string root = STEMRoot() + ":Control:Ops:";
+        tags.TagGroupSetTagAsString(root + "DarkNote", self.LookupElement("dark-note").DLGGetStringValue());
+        tags.TagGroupSetTagAsBoolean(root + "DarkKeepRaw", self.LookupElement("dark-keep-raw").DLGGetValue());
+        string text = "Is the camera dark (no beam)?\n\nA dark is only valid while the FPGA boards are not restarted, resynced or re-aligned between the dark and the data.";
+        string warning = STEMReadString(STEMRoot() + ":State:Dark:FilterWarning", "");
+        if (warning != "") text = text + "\n\n" + warning;
+        if (!OKCancelDialog(text + "\n\nTake the dark now? (about 1-5 minutes; loading it is a separate step)"))
+            return;
+        self.QueueCommand("ops_take_dark");
+    }
+
+    void OnLoadNewDark(object self)
+    {
+        string ops = STEMRoot() + ":State:Ops:";
+        if (STEMReadString(ops + "DarkResultName", "") == "")
+        {
+            OKDialog("No new dark yet: press 'Take dark...' and wait until the result line shows the archived dark.");
+            return;
+        }
+        if (!OKCancelDialog(STEMReadString(ops + "DarkLoadText", "Load the new dark?")))
+            return;
+        self.QueueCommand("ops_load_new_dark");
+    }
+
+    void OnDarkNewest(object self)
+    {
+        newestWaitSequence = STEMReadNumber(STEMRoot() + ":State:Ops:NewestDarkSequence", 0);
+        newestWaiting = 1;
+        newestWaitTicks = 0;
+        self.QueueCommand("ops_latest_dark");
+    }
+
+    void OnLoadArchivedDark(object self)
+    {
+        string name = self.LookupElement("dark-archived").DLGGetStringValue();
+        GetPersistentTagGroup().TagGroupSetTagAsString(STEMRoot() + ":Control:Ops:ArchivedDark", name);
+        if (name == "")
+        {
+            OKDialog("Type an archived dark name (dark_<stamp>.h5) or press 'Fill in newest' first.");
+            return;
+        }
+        if (!OKCancelDialog(name + "\n\n" + STEMReadString(STEMRoot() + ":State:Ops:ArchivedLoadText", "Load this archived dark on every receiver?")))
+            return;
+        self.QueueCommand("ops_load_archived_dark");
+    }
+
     void OnTick(object self)
     {
         self.RefreshStatus();
         self.RefreshMode();
+        self.RefreshDark();
         if (modeWaitSequence <= 0) return;
         string st = STEMRoot() + ":State:Mode:";
         if (STEMReadNumber(st + "PlanSequence", 0) != modeWaitSequence)
@@ -468,6 +558,28 @@ class STEMDAQControlPalette : UIFrame
         return box;
     }
 
+    taggroup CreateDarkBox(object self)
+    {
+        string root = STEMRoot() + ":Control:Ops:";
+        taggroup items;
+        taggroup box = DLGCreateBox("Dark frame", items);
+        items.DLGAddElement(STEMLabeledField("Loaded dark", DLGCreateStringField("", 56).DLGIdentifier("dark-path")));
+        items.DLGAddElement(STEMLabeledField("Subtraction", DLGCreateStringField("", 12).DLGIdentifier("dark-subtracting")));
+        items.DLGAddElement(STEMLabeledField("Loaded at", DLGCreateStringField("", 24).DLGIdentifier("dark-loaded-at")));
+        items.DLGAddElement(STEMLabeledField("Receiver warning", DLGCreateStringField("", 56).DLGIdentifier("dark-rx-warning")));
+        items.DLGAddElement(STEMLabeledField("Dark vs settings", DLGCreateStringField("", 56).DLGIdentifier("dark-mismatch")));
+        items.DLGAddElement(DLGCreateLabel("Take dark (ops sidecar): raw burst per receiver -> dark built and archived on the dark host."));
+        items.DLGAddElement(STEMLabeledField("Note", DLGCreateStringField(STEMReadString(root + "DarkNote", ""), 40).DLGIdentifier("dark-note")));
+        items.DLGAddElement(DLGCreateCheckBox("Keep the raw dark bursts", STEMReadBoolean(root + "DarkKeepRaw", 0)).DLGIdentifier("dark-keep-raw"));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Take dark...", "OnTakeDark"), DLGCreatePushButton("Load new dark...", "OnLoadNewDark"), DLGCreatePushButton("Abort", "OnOpsAbort")));
+        items.DLGAddElement(STEMLabeledField("Job", DLGCreateStringField("", 40).DLGIdentifier("dark-op-state")));
+        items.DLGAddElement(STEMLabeledField("Step", DLGCreateStringField("", 56).DLGIdentifier("dark-op-step")));
+        items.DLGAddElement(STEMLabeledField("New dark", DLGCreateStringField("", 56).DLGIdentifier("dark-result")));
+        items.DLGAddElement(STEMLabeledField("Archived dark", DLGCreateStringField(STEMReadString(root + "ArchivedDark", ""), 40).DLGIdentifier("dark-archived")));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Fill in newest", "OnDarkNewest"), DLGCreatePushButton("Load this dark...", "OnLoadArchivedDark")));
+        return box;
+    }
+
     taggroup CreateVisualizationBox(object self)
     {
         string root = STEMRoot() + ":Control:Visualization:";
@@ -662,6 +774,7 @@ class STEMDAQControlPalette : UIFrame
         taggroup tabs = DLGCreateTabList(0);
         taggroup statusTab = tabs.DLGAddTab("Status");
         taggroup modeTab = tabs.DLGAddTab("Mode");
+        taggroup darkTab = tabs.DLGAddTab("Dark");
         taggroup visualizationTab = tabs.DLGAddTab("Visualization");
         taggroup burstTab = tabs.DLGAddTab("Burst");
         taggroup cameraTab = tabs.DLGAddTab("Camera");
@@ -673,6 +786,7 @@ class STEMDAQControlPalette : UIFrame
         taggroup linkTab = tabs.DLGAddTab("Links");
         statusTab.DLGAddElement(self.CreateStatusBox());
         modeTab.DLGAddElement(self.CreateModeBox());
+        darkTab.DLGAddElement(self.CreateDarkBox());
         visualizationTab.DLGAddElement(self.CreateVisualizationBox());
         burstTab.DLGAddElement(self.CreateBurstBox());
         cameraTab.DLGAddElement(self.CreateCameraBox());
@@ -693,6 +807,9 @@ class STEMDAQControlPalette : UIFrame
         self.super.Init(self.CreateDialog());
         modeWaitSequence = 0;
         modeWaitTicks = 0;
+        newestWaiting = 0;
+        newestWaitSequence = 0;
+        newestWaitTicks = 0;
         tickTask = AddMainThreadPeriodicTask(self, "OnTick", 0.5);
         return self;
     }

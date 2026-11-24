@@ -433,6 +433,31 @@ def handle(state: dict, request: dict) -> dict:
     return state
 
 
+def simulate_burst_write(state: dict, receiver: int, sim: dict) -> bool:
+    """--simulate-bursts: count one capture of `receiver` as written while the burst writer is armed (no file is written).
+    Each receiver writes capture_count captures per arm (0 = unlimited); when all receivers are done the writer disarms.
+    sim holds the per-arm counters between calls. Returns True when a capture was counted."""
+    burst = state["burst_writer"]
+    if not burst.get("armed"):
+        return False
+    stats = burst["stats"]
+    if sim.get("arm") != stats["captures_started"]:
+        sim.clear()
+        sim["arm"] = stats["captures_started"]
+        sim["per_rx"] = {}
+    count = int(burst.get("capture_count", 1))
+    done = sim["per_rx"].get(receiver, 0)
+    if count and done >= count:
+        return False
+    sim["per_rx"][receiver] = done + 1
+    stats["captures_written"] += 1
+    stats["buckets_captured"] += int(burst.get("buckets_per_capture", 1))
+    receivers = int(state["effective_config"].get("num_receivers", 2))
+    if count and len(sim["per_rx"]) >= receivers and all(n >= count for n in sim["per_rx"].values()):
+        burst["armed"] = False
+    return True
+
+
 def synthetic_frame(receiver: int, batch: int, height: int, width: int) -> np.ndarray:
     rows = np.arange(height, dtype=np.float32)[:, None]
     columns = np.arange(width, dtype=np.float32)[None, :]
@@ -451,6 +476,8 @@ def main() -> None:
     parser.add_argument("--control-endpoint", default="tcp://127.0.0.1:5557")
     parser.add_argument("--height", type=int, default=256)
     parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--simulate-bursts", action="store_true",
+                        help="count armed burst captures as written (no files) so multi-step jobs like Take dark can proceed")
     parser.add_argument("--always-float", action="store_true",
                         help="behave like a receiver started with processor.always_float (runtime dark/BLR/stage switching)")
     args = parser.parse_args()
@@ -480,6 +507,7 @@ def main() -> None:
         flush=True,
     )
     cumulative_state: dict = {}
+    burst_sim: dict = {}
     while running:
         events = dict(poller.poll(20))
         if control in events:
@@ -554,6 +582,8 @@ def main() -> None:
                     *payloads,
                 ]
             )
+            if args.simulate_bursts:
+                simulate_burst_write(state, receiver, burst_sim)
             state["thinned_stream"]["stats"]["products_queued"] += 1
             state["thinned_stream"]["stats"]["products_published"] += 1
             batch += 1
