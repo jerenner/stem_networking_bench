@@ -19,6 +19,10 @@ Protocol (REQ/REP JSON on --listen, default tcp://127.0.0.1:15600):
                                                     the dark on the dark host (ssh); result (summary, mismatches) in "operation"
   {"command":"ops.load_dark","name":"dark_<stamp>.h5"} -> copy to every receiver host, then load it on every receiver: at runtime
                                                     (no restart) when the receiver allows it, else stage + restart (Qt GUI semantics)
+  {"command":"ops.capture_set","spec":"raw_filtered:3,corrected:3"} -> the Qt GUI's capture set on the first receiver (N bursts per
+                                                    stage, flags switched on where a stage needs them, scripts/capture_set.py);
+                                                    manifest saved in dm_ext/capture_sets/ and in <burst folder>/capture_sets on
+                                                    the dark host (best effort); burst numbers per stage in "operation" result
   {"command":"ops.abort"}                        -> ask a running operation to stop at its next step boundary
 Operations that change anything run in a worker thread; replies are immediate ({"ok":true,"started":name}) and progress is
 read with ops.status ("operation": state, step, log tail). One operation at a time.
@@ -30,6 +34,8 @@ with a clear message, so a test session can never restart a receiver by accident
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
 import json
 import os
 import re
@@ -44,11 +50,14 @@ for sub in ("scripts", os.path.join("scripts", "fpga"), os.path.join("scripts", 
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
+import capture_set  # noqa: E402
 import receiver_ops  # noqa: E402
 import tile_ids  # noqa: E402
 
 STAGES = ("raw", "dark_subtracted", "dark_blr", "corrected", "thresholded")
-WRITE_COMMANDS = ("ops.set_stage", "ops.apply_dark", "ops.sync_tiles", "ops.bringup", "ops.take_dark", "ops.load_dark")
+WRITE_COMMANDS = ("ops.set_stage", "ops.apply_dark", "ops.sync_tiles", "ops.bringup", "ops.take_dark", "ops.load_dark",
+                  "ops.capture_set")
+MANIFEST_DIR = os.path.join(HERE, "capture_sets")
 DARK_NAME = re.compile(r"dark_[0-9A-Za-z_\-]+\.h5")
 BURST_KEYS = ("processing_stage", "filepath_template", "dataset_name", "buckets_per_capture", "capture_count",
               "rearm_after_write", "strict_complete", "threshold")  # the burst settings Take dark saves and restores
@@ -82,6 +91,36 @@ def dark_summary(result):
 BRINGUP_SCRIPT = os.path.abspath(os.path.join(HERE, "..", "..", "scripts", "fpga", "tlbbtc_full_bringup.py"))
 
 
+def remote_burst_folder(options, template, sub="capture_sets"):
+    """(dark host, host folder '<burst folder>/<sub>') or None: the burst folder is the directory of the burst file template
+    (container path, e.g. /data); it maps to the host through the dark archive mount (host archive_dir <-> container_dir).
+    Same rule as the Qt GUI's remote_burst_folder."""
+    o = options or {}
+    if not (o.get("host") and o.get("archive_dir") and o.get("container_dir")):
+        return None
+    burst_dir = os.path.dirname(str(template).strip()).rstrip("/") or "/data"
+    host_parts = o["archive_dir"].rstrip("/").split("/")
+    cont_parts = o["container_dir"].rstrip("/").split("/")
+    while host_parts and cont_parts and host_parts[-1] == cont_parts[-1]:
+        host_parts.pop()
+        cont_parts.pop()
+    host_mount, cont_mount = "/".join(host_parts), "/".join(cont_parts)
+    if not cont_mount or not (burst_dir == cont_mount or burst_dir.startswith(cont_mount + "/")):
+        return None
+    return o["host"], f"{host_mount}{burst_dir[len(cont_mount):]}/{sub}"
+
+
+def shell_path(path):
+    """Quote a remote path but keep a leading ~/ expandable (the site's archive_dir is ~/jrenner/...)."""
+    path = str(path)
+    return "~/" + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
+
+
+def burst_number_summary(manifest):
+    return ", ".join(f"{e['stage']} {e['burst_numbers'][0]}-{e['burst_numbers'][-1]}" if e["burst_numbers"] else f"{e['stage']} ?"
+                     for e in manifest["entries"])
+
+
 class Operation:
     def __init__(self, name):
         self.name, self.state, self.step, self.error = name, "running", "", ""
@@ -103,13 +142,15 @@ class OpsService:
 
     def __init__(self, receivers, read_regs, allow_write=False, container_dark_dir="/data/darks",
                  sleep=time.sleep, run_async=True, bringup_runner=None, site_path=None, dark_tools=None,
-                 dark_options=None, dark_runner=None):
+                 dark_options=None, dark_runner=None, manifest_dir=MANIFEST_DIR):
         self.receivers, self.read_regs, self.allow_write = dict(receivers), read_regs, allow_write
         self.container_dark_dir, self.sleep, self.run_async = container_dark_dir, sleep, run_async
         self.dark_tools = dark_tools  # (newest() -> name, copy(name, host_key)) or None
         # Take dark: site dark options {"host","repo","archive_dir","container_dir"} and dark_runner(command, timeout) ->
         # object with .stdout/.stderr (ssh to the dark host); None = Take dark unavailable
         self.dark_options, self.dark_runner = dark_options, dark_runner
+        self.manifest_dir = manifest_dir
+        self.capture_timeout_s = 120.0  # capture set: per capture, as the Qt GUI
         self._dark_meta_cache = {}  # container path -> (meta or None, time looked up)
         self.bringup_runner, self.site_path = bringup_runner or run_script_lines, site_path
         self.operation, self._cache, self.use_cache = None, None, False
@@ -377,6 +418,63 @@ class OpsService:
             op.add(f"dark {op.result['name']} archived, NOT loaded yet (Load new dark)")
         return self._start("take_dark", body)
 
+    def capture_set(self, spec_text):
+        """The Qt GUI's 'Run capture set' on the first receiver. Everything that would refuse is checked BEFORE the
+        operation starts (the reply carries the reason); flags switched on stay on, the burst writer is left disarmed."""
+        try:
+            spec = capture_set.parse_spec(str(spec_text))
+        except capture_set.CaptureSetError as error:
+            return {"ok": False, "error": str(error)}
+        name, call = self._primary()
+        state = self._call(name, {"command": "get_state"})
+        if not state.get("ok", True):
+            return {"ok": False, "error": f"{name} unreachable: {state.get('error')}"}
+        if not ((state.get("supervisor") or {}).get("acquisition_running", (state.get("acquisition") or {}).get("running"))):
+            return {"ok": False, "error": "the receiver must be running for a capture set (start the acquisition first)"}
+        problems = capture_set.check_possible(state, spec)
+        burst = state.get("burst_writer") or {}
+        if burst.get("armed") or burst.get("busy"):
+            problems.append("a burst is armed or being written; wait or disarm it first")
+        if problems:
+            return {"ok": False, "error": "capture set not possible, nothing was taken: " + "; ".join(problems)}
+        template = burst.get("filepath_template") or "/data/stem_burst_rx{receiver}_{capture}_{stage}.h5"
+
+        def body(op):
+            op.add(f"{name}: capture set " + ", ".join(f"{stage} x{count}" for stage, count in spec))
+            manifest = capture_set.run_capture_set(lambda request: self._call(name, request), spec, template,
+                                                   log=op.add, sleep=self.sleep, timeout_per_capture=self.capture_timeout_s)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            filename = f"capture_set_{stamp}.json"
+            data = capture_set.manifest_json(manifest)
+            os.makedirs(self.manifest_dir, exist_ok=True)
+            local = os.path.join(self.manifest_dir, filename)
+            with open(local, "w") as handle:
+                handle.write(data)
+            numbers = burst_number_summary(manifest)
+            warnings = [f"{e['stage']}: {e['warning']}" for e in manifest["entries"] if e.get("warning")]
+            remote = remote_burst_folder(self.dark_options, template)
+            uploaded = ""
+            if remote is None or not self.dark_runner:
+                uploaded = "not copied to the receiver host (no dark host / burst folder outside the dark mount)"
+            else:
+                host, folder = remote
+                # gzip + base64 on the command line: no stdin through the runner, and well below the Windows command-line limit
+                encoded = base64.b64encode(gzip.compress(data.encode())).decode()
+                target = f"{folder}/{filename}"
+                cmd = (f"mkdir -p {shell_path(folder)} && echo {encoded} | base64 -d | gunzip > {shell_path(target + '.part')}"
+                       f" && mv {shell_path(target + '.part')} {shell_path(target)} && echo copied")
+                try:
+                    run = self.dark_runner(cmd, 120)
+                    if "copied" not in (run.stdout or ""):
+                        raise RuntimeError((run.stderr or "").strip()[-200:] or "no confirmation")
+                    uploaded = f"also on {host}:{target}"
+                except Exception as error:
+                    uploaded = f"copy to {host} FAILED ({error}); the local copy is saved"
+            op.result = {"manifest": filename, "local_path": local, "numbers": numbers, "uploaded": uploaded,
+                         "warnings": warnings}
+            op.add(f"capture set done ({numbers}); manifest {filename}; {uploaded}")
+        return self._start("capture_set", body)
+
     def load_dark(self, name):
         """Load an archived dark on every receiver: copy it to each receiver host (dark_tools), then at runtime when the
         receiver has float mode, else stage + restart, one receiver at a time (the Qt GUI's _send_dark_load)."""
@@ -437,6 +535,8 @@ class OpsService:
                 return self.take_dark(request.get("note", ""), bool(request.get("keep_raw", False)))
             if command == "ops.load_dark":
                 return self.load_dark(request.get("name", ""))
+            if command == "ops.capture_set":
+                return self.capture_set(request.get("spec", ""))
             if command == "ops.abort":
                 return self.abort()
         except Exception as error:

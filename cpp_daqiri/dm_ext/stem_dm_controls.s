@@ -306,6 +306,28 @@ class STEMDAQControlPalette : UIFrame
         }
     }
 
+    void RefreshBurst(object self)
+    {
+        string ops = STEMRoot() + ":State:Ops:";
+        self.DLGValue("burst-next", STEMReadString(STEMRoot() + ":State:Burst:NextNumber", "state not read yet"));
+        self.DLGValue("set-result", STEMReadString(ops + "CaptureSetResult", ""));
+        self.DLGValue("set-message", STEMReadString(ops + "Message", ""));
+    }
+
+    // "Run capture set...": N bursts per stage on the first receiver, done by the ops sidecar (same code as the Qt GUI).
+    // Anything that would refuse (no float mode, filter mask missing, burst armed, not running) is checked by the sidecar
+    // before a burst is taken; the reason then appears in the Message line.
+    void OnCaptureSet(object self)
+    {
+        string spec = self.LookupElement("set-spec").DLGGetStringValue();
+        GetPersistentTagGroup().TagGroupSetTagAsString(STEMRoot() + ":Control:Ops:CaptureSpec", spec);
+        string text = "Take these bursts (stage:count): " + spec + "\n\nDark subtraction, BLR and the bad-pixel filter are switched on where a stage needs them and STAY ON afterwards; the burst writer is left disarmed.\n\nA manifest (burst numbers per stage, flags, dark, sensor map, tiles) is saved beside the sidecar (dm_ext\\capture_sets) and in <burst folder>/capture_sets on the receiver host.\n\nContinue?";
+        if (!OKCancelDialog(text))
+            return;
+        self.DLGValue("set-result", "");
+        self.QueueCommand("ops_capture_set");
+    }
+
     void OnTakeDark(object self)
     {
         taggroup tags = GetPersistentTagGroup();
@@ -360,6 +382,7 @@ class STEMDAQControlPalette : UIFrame
         self.RefreshStatus();
         self.RefreshMode();
         self.RefreshDark();
+        self.RefreshBurst();
         if (modeWaitSequence <= 0) return;
         string st = STEMRoot() + ":State:Mode:";
         if (STEMReadNumber(st + "PlanSequence", 0) != modeWaitSequence)
@@ -612,6 +635,18 @@ class STEMDAQControlPalette : UIFrame
         items.DLGAddElement(STEMLabeledField("CoreLoss threshold", DLGCreateRealField(STEMReadNumber(root + "CoreLossThreshold", 0), 12, 3).DLGIdentifier("burst-core")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Apply settings", "OnConfigureBurst"), DLGCreatePushButton("Apply and arm", "OnArmBurst")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Disarm after capture", "OnDisarmBurst"), DLGCreatePushButton("Abort capture", "OnAbortBurst")));
+        items.DLGAddElement(STEMLabeledField("Next burst number", DLGCreateStringField("", 44).DLGIdentifier("burst-next")));
+        return box;
+    }
+
+    taggroup CreateCaptureSetBox(object self)
+    {
+        taggroup items;
+        taggroup box = DLGCreateBox("Capture set (N bursts per stage, with manifest; ops sidecar)", items);
+        items.DLGAddElement(STEMLabeledField("Stages", DLGCreateStringField(STEMReadString(STEMRoot() + ":Control:Ops:CaptureSpec", "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"), 56).DLGIdentifier("set-spec")));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Run capture set...", "OnCaptureSet"), DLGCreatePushButton("Abort", "OnOpsAbort")));
+        items.DLGAddElement(STEMLabeledField("Result", DLGCreateStringField("", 56).DLGIdentifier("set-result")));
+        items.DLGAddElement(STEMLabeledField("Message", DLGCreateStringField("", 56).DLGIdentifier("set-message")));
         return box;
     }
 
@@ -789,6 +824,7 @@ class STEMDAQControlPalette : UIFrame
         darkTab.DLGAddElement(self.CreateDarkBox());
         visualizationTab.DLGAddElement(self.CreateVisualizationBox());
         burstTab.DLGAddElement(self.CreateBurstBox());
+        burstTab.DLGAddElement(self.CreateCaptureSetBox());
         cameraTab.DLGAddElement(self.CreateCameraBox());
         opsTab.DLGAddElement(self.CreateOpsBox());
         scanTab.DLGAddElement(self.CreateScanBox());

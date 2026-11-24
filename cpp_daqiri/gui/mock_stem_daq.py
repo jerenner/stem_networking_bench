@@ -157,6 +157,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "rearm_after_write": True,
             "strict_complete": False,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
+            "next_capture_number": 1,  # monotonic {capture} counter, one number per capture shared by the receivers
             "stats": {
                 "captures_started": 0,
                 "captures_written": 0,
@@ -393,12 +394,15 @@ def handle(state: dict, request: dict) -> dict:
         if "burst_writer" in request:
             update = dict(request["burst_writer"])
             action = update.pop("action", "")
+            base = int(update.pop("capture_index_base", 0) or 0)  # coordinator floor (several hosts), never lowers
             state["burst_writer"].update(update)
             state["effective_config"]["burst_writer"].update(update)
             state["pending_config"]["burst_writer"].update(update)
             if action == "arm":
                 state["burst_writer"]["armed"] = True
                 state["burst_writer"]["stats"]["captures_started"] += 1
+                burst = state["burst_writer"]
+                burst["next_capture_number"] = max(int(burst.get("next_capture_number", 1)), base)
             elif action in {"disarm", "abort"}:
                 state["burst_writer"]["armed"] = False
         return state
@@ -449,6 +453,8 @@ def simulate_burst_write(state: dict, receiver: int, sim: dict) -> bool:
     done = sim["per_rx"].get(receiver, 0)
     if count and done >= count:
         return False
+    if done + 1 > max(sim["per_rx"].values(), default=0):  # the first receiver to reach a new capture takes its number
+        burst["next_capture_number"] = int(burst.get("next_capture_number", 1)) + 1
     sim["per_rx"][receiver] = done + 1
     stats["captures_written"] += 1
     stats["buckets_captured"] += int(burst.get("buckets_per_capture", 1))

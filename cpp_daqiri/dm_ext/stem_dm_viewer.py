@@ -30,6 +30,9 @@ TOPIC_PREFIX = "stem/"
 # services modeless palette commands between image polls.
 ENABLE_CONTROL = True
 CONTROL_ENDPOINT = "tcp://127.0.0.1:15557"
+# Other receiver hosts' supervisor control endpoints (e.g. igx-daq when igx-daq2 is CONTROL_ENDPOINT): every burst arm from the
+# palette gives all hosts the same first {capture} number (as the Qt GUI's --aux-control-endpoint). Empty = one host.
+AUX_CONTROL_ENDPOINTS = []
 CONTROL_STATE_POLL_SECONDS = 1.0
 AUTO_LAUNCH_CONTROL_PALETTE = True
 
@@ -249,6 +252,7 @@ def run(dm_module):
             state_poll_seconds=CONTROL_STATE_POLL_SECONDS,
             ops_client=ops_client,
             modes=modes,
+            aux_clients=[ZmqControlClient(zmq, endpoint) for endpoint in AUX_CONTROL_ENDPOINTS],
         )
         control_mailbox.set_engine_online(True)
         # Fetch initial values before constructing the palette so fields match

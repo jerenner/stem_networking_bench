@@ -35,6 +35,8 @@ OPS_STATE_ROOT = TAG_ROOT + ":State:Ops"
 MODE_ROOT = TAG_ROOT + ":Control:Mode"
 MODE_STATE_ROOT = TAG_ROOT + ":State:Mode"
 DARK_STATE_ROOT = TAG_ROOT + ":State:Dark"
+BURST_STATE_ROOT = TAG_ROOT + ":State:Burst"
+DEFAULT_CAPTURE_SPEC = "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"  # the Qt GUI's default
 
 STAGES = (
     "raw",
@@ -131,6 +133,8 @@ def build_request(command, tags):
         return {"command": "ops.load_dark", "name": tags.get_string(_field(OPS_ROOT, "ArchivedDark"), "").strip()}
     if command == "ops_latest_dark":
         return {"command": "ops.latest_dark"}
+    if command == "ops_capture_set":
+        return {"command": "ops.capture_set", "spec": tags.get_string(_field(OPS_ROOT, "CaptureSpec"), DEFAULT_CAPTURE_SPEC).strip()}
     if command == "ops_bringup":
         return {"command": "ops.bringup", "mask": tags.get_string(_field(OPS_ROOT, "Mask"), "0x03f00000").strip()}
 
@@ -303,6 +307,7 @@ def initialize_defaults(tags):
         ("string", _field(OPS_ROOT, "Mask"), "0x03f00000"),
         ("string", _field(OPS_ROOT, "DarkNote"), ""),
         ("string", _field(OPS_ROOT, "ArchivedDark"), ""),
+        ("string", _field(OPS_ROOT, "CaptureSpec"), DEFAULT_CAPTURE_SPEC),
         ("long", _field(SCAN_ROOT, "PauseCount"), 200),
         ("long", _field(SCAN_ROOT, "ReadCount"), 1),
         ("long", _field(SCAN_ROOT, "PositionsX"), 1),
@@ -323,7 +328,7 @@ def initialize_defaults(tags):
         "long": tags.set_long,
     }
     # A Take dark result belongs to the session that took it: never offer a stale one after a viewer restart.
-    for name in ("DarkResultName", "DarkResultSummary", "DarkLoadText"):
+    for name in ("DarkResultName", "DarkResultSummary", "DarkLoadText", "CaptureSetResult"):
         tags.set_string(_field(OPS_STATE_ROOT, name), "")
     for value_type, path, default in defaults:
         # Scalar Py_TagGroup access has no generic existence query. Strings use
@@ -355,6 +360,49 @@ def publish_dark_state(tags, state):
                     "" if bp.get("enabled") or not bp.get("available") else
                     "WARNING: the bad-pixel filter is OFF, so this dark is built from UNFILTERED samples. Data taken later with "
                     "the filter ON will not match it (switch the filter on first for filtered data).")
+
+
+def publish_burst_counter(tags, state):
+    """The receiver's monotonic {capture} counter (Burst tab): the number the next capture will get."""
+    burst = state.get("burst_writer") or {}
+    number = burst.get("next_capture_number")
+    stats = burst.get("stats") or {}
+    if number is None:
+        text = "not reported by this receiver"
+    else:
+        text = "{} ({}; {} files written since start)".format(
+            number, "ARMED" if burst.get("armed") else ("writing" if burst.get("busy") else "idle"),
+            stats.get("captures_written", 0))
+    tags.set_string(_field(BURST_STATE_ROOT, "NextNumber"), text)
+
+
+def coordinate_arm(request, main_state, aux_clients, note=lambda text: None):
+    """Burst arm on several receiver hosts (the Qt GUI's _coordinate_arm): every host gets the same first {capture} number.
+
+    base = max(next_capture_number of the main host, of every reachable aux host); the arm (with capture_index_base) is
+    sent to the aux hosts here (best effort, failures only noted) and the returned request goes to the main host.
+    A host never goes below its own counter. No aux hosts or not an arm: request unchanged."""
+    burst = request.get("burst_writer") if request.get("command") == "set_runtime" else None
+    if not burst or burst.get("action") != "arm" or not aux_clients:
+        return request
+    base = int(((main_state or {}).get("burst_writer") or {}).get("next_capture_number", 0) or 0)
+    reachable = []
+    for client in aux_clients:
+        try:
+            state = client.request({"command": "get_state"})
+            base = max(base, int((state.get("burst_writer") or {}).get("next_capture_number", 0) or 0))
+            reachable.append(client)
+        except Exception as error:  # an aux host that is down must not block the main host
+            note("burst numbering: aux host {} not reachable ({})".format(getattr(client, "endpoint", "?"), error))
+    coordinated = dict(request, burst_writer=dict(burst, capture_index_base=base))
+    for client in reachable:
+        try:
+            reply = client.request(coordinated)
+            if not reply.get("ok", True):
+                raise RuntimeError(reply.get("error", "refused"))
+        except Exception as error:
+            note("burst arm on aux host {} failed: {}".format(getattr(client, "endpoint", "?"), error))
+    return coordinated
 
 
 def compact_status(state):
@@ -576,6 +624,7 @@ class PersistentTagMailbox(object):
         for name, value in status.items():
             self.tags.set_string(_field(TAG_ROOT + ":State", name.title()), value)
         publish_dark_state(self.tags, state)
+        publish_burst_counter(self.tags, state)
         self.tags.set_long(STATE_SEQUENCE, self.state_sequence)
 
     def publish_ops(self, response):
@@ -614,6 +663,20 @@ class PersistentTagMailbox(object):
                                 + ("WARNING:\n- " + "\n- ".join(result.get("mismatch", [])) + "\n\n" if result.get("mismatch") else "")
                                 + ("Load it into the running receiver(s) now? (no restart)" if runtime
                                    else "Restart the receiver(s) now with this dark? (about 1 min without data)"))
+            operation = response.get("operation") or {}
+            if operation.get("name") == "capture_set":
+                result = operation.get("result") or {}
+                if operation.get("state") == "done" and result:
+                    text = "Done: {}; manifest {} saved in {}; {}".format(
+                        result.get("numbers", ""), result.get("manifest", ""), os.path.dirname(result.get("local_path", "")),
+                        result.get("uploaded", ""))
+                    if result.get("warnings"):
+                        text += " | WARNING: " + "; ".join(result["warnings"])
+                elif operation.get("state") == "failed":
+                    text = "FAILED: {} (bursts already taken stay on disk)".format(operation.get("error", ""))
+                else:
+                    text = "{}: {}".format(operation.get("state", ""), operation.get("step", ""))
+                tags.set_string(_field(OPS_STATE_ROOT, "CaptureSetResult"), text)
             tags.set_string(_field(OPS_STATE_ROOT, "ArchivedLoadText"),
                             "Load this archived dark on every receiver?\n\n"
                             + ("(no restart)" if runtime else "The receivers RESTART one after the other (about 1 min each).")
@@ -625,7 +688,7 @@ class PersistentTagMailbox(object):
             tags.set_string(_field(OPS_STATE_ROOT, "OperationError"), str(operation.get("error", "")))
             tags.set_string(_field(OPS_STATE_ROOT, "Log"), "\n".join(operation.get("log", [])))
             tags.set_bool(_field(OPS_STATE_ROOT, "WriteAllowed"), bool(response.get("allow_write")))
-            tags.set_string(_field(OPS_STATE_ROOT, "Message"), "")
+            # Message keeps the reply to the last command (e.g. why a capture set was refused) until the next command
         elif "name" in response and "started" not in response:  # ops.latest_dark
             tags.set_string(_field(OPS_STATE_ROOT, "NewestDark"), str(response["name"]))
             tags.set_long(_field(OPS_STATE_ROOT, "NewestDarkSequence"), tags.get_long(_field(OPS_STATE_ROOT, "NewestDarkSequence"), 0) + 1)
@@ -670,8 +733,11 @@ class ZmqControlClient(object):
 class DMControlBridge(object):
     """Service palette commands and periodic state polls from the image loop."""
 
-    def __init__(self, mailbox, client, state_poll_seconds=1.0, ops_client=None, ops_poll_seconds=2.0, modes=None):
+    def __init__(self, mailbox, client, state_poll_seconds=1.0, ops_client=None, ops_poll_seconds=2.0, modes=None,
+                 aux_clients=()):
         self.mailbox = mailbox
+        self.aux_clients = list(aux_clients)  # other receiver hosts' supervisors: burst arms get one shared {capture} number
+        self.last_state = None
         self.modes = modes  # stem_dm_modes.ModeController or None (palette Mode tab then reports that it is unavailable)
         self.client = client
         self.state_poll_seconds = float(state_poll_seconds)
@@ -689,6 +755,7 @@ class DMControlBridge(object):
             return {"ok": False, "error": "ops sidecar unreachable: {}".format(error)}
 
     def _publish_state(self, state):
+        self.last_state = state
         self.mailbox.publish_state(state)
         if self.modes is not None:
             from stem_dm_modes import publish_mode_state
@@ -731,7 +798,9 @@ class DMControlBridge(object):
                 self.mailbox.publish_ops(response)
                 self.next_ops_poll = now + 0.5
                 return response
+            notes = []
             try:
+                request = coordinate_arm(request, self.last_state, self.aux_clients, notes.append)
                 response = self.client.request(request)
             except Exception as error:
                 response = {"ok": False, "error": str(error)}
@@ -742,6 +811,8 @@ class DMControlBridge(object):
                 self.mailbox.publish_error(
                     response.get("error", "control rejected")
                 )
+            if notes:  # aux-host problems of a coordinated arm: the main host was armed anyway
+                self.mailbox.tags.set_string(_field(TAG_ROOT + ":State", "Message"), "; ".join(notes))
             self.next_state_poll = now + self.state_poll_seconds
             return response
 
