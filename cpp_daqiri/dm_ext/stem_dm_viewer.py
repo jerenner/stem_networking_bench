@@ -36,7 +36,11 @@ AUTO_LAUNCH_CONTROL_PALETTE = True
 # DM updates can be more expensive than receipt. The socket is always drained
 # to the newest product so reducing this limit does not backpressure the DAQ.
 MAX_DISPLAY_HZ = 2.0
-DISPLAY_PRODUCTS = ("representative", "sum")
+DISPLAY_PRODUCTS = ("representative", "sum", "cumulative")
+# Column profiles shown as native 1D DM images (spectra), same numbers as the Qt GUI's profile tabs (mean over imaging rows
+# 32..991 per column, NaN-safe): "profile" from the 128-frame sum (single frame if no sum), "cumulative_profile" from the
+# cumulative image. Remove an entry to hide that spectrum.
+PROFILE_PRODUCTS = ("profile", "cumulative_profile")
 RECEIVE_TIMEOUT_MS = 250
 STATUS_EVERY_PRODUCTS = 10
 
@@ -56,7 +60,7 @@ def _add_module_directory():
 _add_module_directory()
 try:
     from stem_stream_protocol import decode_product  # noqa: E402
-    from stem_column_map import apply_column_map, effective_map, select_map  # noqa: E402
+    from stem_column_map import apply_column_map, column_profile, effective_map, select_map  # noqa: E402
     from stem_dm_control import (  # noqa: E402
         DMControlBridge,
         DMPersistentTagStore,
@@ -125,44 +129,69 @@ class DMImageWindow(object):
 
 
 class DigitalMicrographViewer(object):
-    def __init__(self, dm_module, display_products=DISPLAY_PRODUCTS, column_map=None):
+    PROFILE_SOURCES = {"profile": ("sum", "representative"), "cumulative_profile": ("cumulative",)}
+
+    def __init__(self, dm_module, display_products=DISPLAY_PRODUCTS, column_map=None, profile_products=PROFILE_PRODUCTS):
         self._dm = dm_module
         self._column_map = column_map
         self._display_products = tuple(display_products)
+        self._profile_products = tuple(profile_products)
         self._windows = {}
         self.last_map_label = "off"
 
     @staticmethod
-    def _title(metadata, product_name):
+    def _title(metadata, product_name, source=None):
         receiver = int(metadata.get("receiver_id", -1))
         stage = metadata.get("processing_stage", "unknown")
-        label = "Single frame" if product_name == "representative" else "128-frame sum"
+        accumulation = metadata.get("accumulation") if isinstance(metadata.get("accumulation"), dict) else {}
+        cumulative = "Cumulative ({} frames, epoch {})".format(accumulation.get("frames", "?"), accumulation.get("epoch", "?"))
+        labels = {"representative": "Single frame", "sum": "128-frame sum", "cumulative": cumulative}
+        if product_name == "profile":
+            label = "Column profile ({})".format(labels.get(source, source).lower())
+        elif product_name == "cumulative_profile":
+            label = "Column profile ({})".format(cumulative.lower())
+        else:
+            label = labels.get(product_name, product_name)
         return "STEM RX{} - {} - {}".format(receiver, stage, label)
+
+    def _show(self, key, title, array):
+        window = self._windows.get(key)
+        if window is not None and window.shape != array.shape:
+            # The map changed (receiver restarted with another map, or GUI map toggled): a DM image cannot change size,
+            # so keep the old image on screen and open a new one.
+            window.release()
+            window = None
+        if window is None:
+            self._windows[key] = DMImageWindow(self._dm, title, array)
+        else:
+            window.update(title, array)
 
     def display(self, metadata, arrays):
         receiver = int(metadata.get("receiver_id", -1))
         label, column_map = effective_map(metadata, self._column_map)
+        mapped = {}
+
+        def mapped_array(name):
+            if name not in mapped:
+                array = arrays[name]
+                mapped[name] = apply_column_map(array, column_map) if column_map is not None else array
+            return mapped[name]
+
         updated = 0
         for product_name in self._display_products:
             if product_name not in arrays:
                 continue
-            key = (receiver, product_name)
-            title = self._title(metadata, product_name)
-            array = arrays[product_name]
-            if column_map is not None:
-                array = apply_column_map(array, column_map)
-            window = self._windows.get(key)
-            if window is not None and window.shape != array.shape:
-                # The map changed (receiver restarted with another map, or GUI map toggled): a DM image cannot change size,
-                # so keep the old image on screen and open a new one.
-                window.release()
-                window = None
-            if window is None:
-                self._windows[key] = DMImageWindow(self._dm, title, array)
-            else:
-                window.update(title, array)
-            self.last_map_label = label
+            self._show((receiver, product_name), self._title(metadata, product_name), mapped_array(product_name))
             updated += 1
+        for profile_name in self._profile_products:
+            source = next((name for name in self.PROFILE_SOURCES.get(profile_name, ()) if name in arrays), None)
+            if source is None:
+                continue
+            profile = column_profile(mapped_array(source)).astype(np.float32)
+            self._show((receiver, profile_name), self._title(metadata, profile_name, source), profile)
+            updated += 1
+        if updated:
+            self.last_map_label = label
         return updated
 
     def release(self):

@@ -326,7 +326,7 @@ def _ops_tags():
 class ViewerMapTests(unittest.TestCase):
     def test_viewer_shows_mapped_frame_and_two_receivers(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=cm.select_map("10c"))
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=cm.select_map("10c"), profile_products=())
         for receiver in (0, 1):
             frame = np.zeros(cm.FRAME_SHAPE, np.float32)
             _t, meta, arrays = decode_product(product_parts(frame, receiver=receiver))
@@ -395,7 +395,7 @@ class ReceiverRemapTests(unittest.TestCase):
 
     def test_receiver_remap_wins_over_own_map(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map())
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map(), profile_products=())
         source, metadata, arrays = self.frame({"name": "10c-site1-H5", "enabled": True})
         viewer.display(metadata, arrays)
         shown = dm.images[0].array
@@ -407,7 +407,7 @@ class ReceiverRemapTests(unittest.TestCase):
 
     def test_own_map_used_when_receiver_does_not_remap(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map())
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=self.own_map(), profile_products=())
         source, metadata, arrays = self.frame({"name": "none", "enabled": False})
         viewer.display(metadata, arrays)
         np.testing.assert_array_equal(dm.images[0].array, source[:, ::-1])
@@ -416,7 +416,7 @@ class ReceiverRemapTests(unittest.TestCase):
 
     def test_off_shows_receiver_order(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=cm.select_map("off"))
+        viewer = DigitalMicrographViewer(dm, ("representative",), column_map=cm.select_map("off"), profile_products=())
         source, metadata, arrays = self.frame()
         viewer.display(metadata, arrays)
         np.testing.assert_array_equal(dm.images[0].array, source)
@@ -425,7 +425,7 @@ class ReceiverRemapTests(unittest.TestCase):
 
     def test_map_change_opens_a_new_image_and_keeps_the_old(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",))
+        viewer = DigitalMicrographViewer(dm, ("representative",), profile_products=())
         _s, metadata, arrays = self.frame()
         viewer.display(metadata, arrays)
         viewer.display(metadata, arrays)
@@ -438,6 +438,103 @@ class ReceiverRemapTests(unittest.TestCase):
         viewer.display(metadata, arrays)
         self.assertEqual(len(dm.images), 2)
         self.assertGreaterEqual(dm.images[1].updates, 1)
+        viewer.release()
+
+
+def cumulative_parts(frame, receiver=0, frames=256, epoch=3, sum_too=True):
+    """A thinned message like the receiver's: representative + sum (optional) + cumulative, with accumulation metadata."""
+    names = ["representative"] + (["sum"] if sum_too else []) + ["cumulative"]
+    metadata = {"schema": "stem.thinned.v1", "receiver_id": receiver, "processing_stage": "dark_blr",
+                "height": frame.shape[0], "width": frame.shape[1], "dtype": "float32", "byte_order": "little",
+                "parts": ["metadata"] + names,
+                "accumulation": {"epoch": epoch, "buckets": frames // 128, "frames": frames, "effective_frames": frames}}
+    payloads = {"representative": frame, "sum": frame * 128, "cumulative": frame * frames}
+    return [b"stem/rx/0/dark_blr", json.dumps(metadata).encode()] + [np.asarray(payloads[n], "<f4").tobytes() for n in names]
+
+
+class CumulativeAndProfileTests(unittest.TestCase):
+    def frame(self):
+        rng = np.random.default_rng(2)
+        frame = rng.random(cm.FRAME_SHAPE, dtype=np.float32)
+        frame[100, 5] = np.nan  # a NaN pixel must not spoil its column
+        frame[:, 7] = np.nan  # a column without any finite pixel -> NaN in the profile
+        return frame
+
+    def by_name(self, dm):
+        return {image.name: image for image in dm.images}
+
+    def test_profile_matches_qt_gui_definition(self):
+        frame = self.frame()
+        profile = cm.column_profile(frame)
+        rows = frame[32:992]
+        self.assertEqual(profile.shape, (cm.FRAME_SHAPE[1],))
+        self.assertTrue(np.isnan(profile[7]))
+        good = [c for c in range(cm.FRAME_SHAPE[1]) if c != 7]
+        with np.errstate(all="ignore"):
+            np.testing.assert_allclose(profile[good], np.nanmean(rows.astype(np.float64), axis=0)[good], rtol=1e-12)
+        self.assertEqual(cm.column_profile(np.ones((3, 4))).tolist(), [1.0] * 4)
+
+    def test_profile_identical_to_qt_gui_when_importable(self):
+        gui_dir = os.path.abspath(os.path.join(HERE, "..", "gui"))
+        sys.path.insert(0, gui_dir)
+        try:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            import stem_daq_gui as gui
+        except Exception as error:
+            self.skipTest("Qt GUI not importable here: {}".format(error))
+        finally:
+            sys.path.remove(gui_dir)
+        frame = self.frame()
+        np.testing.assert_array_equal(cm.column_profile(frame), gui.MainWindow.column_profile(frame))
+
+    def test_cumulative_image_and_both_profiles(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm)
+        frame = self.frame()
+        _t, meta, arrays = decode_product(cumulative_parts(frame))
+        self.assertEqual(viewer.display(meta, arrays), 5)
+        names = self.by_name(dm)
+        self.assertIn("STEM RX0 - dark_blr - Cumulative (256 frames, epoch 3)", names)
+        sum_profile = names["STEM RX0 - dark_blr - Column profile (128-frame sum)"].array
+        cum_profile = names["STEM RX0 - dark_blr - Column profile (cumulative (256 frames, epoch 3))"].array
+        self.assertEqual(sum_profile.shape, (cm.FRAME_SHAPE[1],))
+        np.testing.assert_allclose(sum_profile, cm.column_profile(frame * 128).astype(np.float32), rtol=1e-6)
+        np.testing.assert_allclose(cum_profile, cm.column_profile(frame * 256).astype(np.float32), rtol=1e-6)
+        viewer.release()
+
+    def test_new_epoch_updates_the_same_windows(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm)
+        frame = self.frame()
+        for frames, epoch in ((256, 3), (128, 4)):
+            _t, meta, arrays = decode_product(cumulative_parts(frame, frames=frames, epoch=epoch))
+            viewer.display(meta, arrays)
+        self.assertEqual(len(dm.images), 5)
+        self.assertIn("STEM RX0 - dark_blr - Cumulative (128 frames, epoch 4)", self.by_name(dm))
+        viewer.release()
+
+    def test_palette_cumulative_controls(self):
+        tags = _ops_tags()
+        self.assertEqual(ctl.build_request("restart_accumulation", tags),
+                         {"command": "set_runtime", "thinned_stream": {"accumulation": {"action": "restart"}}})
+        self.assertTrue(ctl.build_request("apply_visualization", tags)["thinned_stream"]["include_cumulative"])
+        tags.set_bool(ctl.VISUALIZATION_ROOT + ":IncludeCumulative", False)
+        self.assertFalse(ctl.build_request("apply_visualization", tags)["thinned_stream"]["include_cumulative"])
+        source = open(os.path.join(HERE, "stem_dm_controls.s")).read()
+        self.assertIn('QueueCommand("restart_accumulation")', source)
+
+    def test_profile_falls_back_to_single_frame_and_follows_receiver_remap(self):
+        dm = FakeDM()
+        viewer = DigitalMicrographViewer(dm, ("representative",), profile_products=("profile",))
+        frame = self.frame()
+        _t, meta, arrays = decode_product(cumulative_parts(frame, sum_too=False))
+        meta["sensor_remap"] = {"name": "10c-site1-H5", "enabled": True}
+        viewer.display(meta, arrays)
+        names = self.by_name(dm)
+        profile = names["STEM RX0 - dark_blr - Column profile (single frame)"].array
+        self.assertEqual(profile.shape, (3264,))  # profile of the displayed (ZLP-averaged) image
+        expected = cm.column_profile(cm.apply_column_map(frame, cm.RECEIVER_MAPPED)).astype(np.float32)
+        np.testing.assert_allclose(profile, expected, rtol=1e-6)
         viewer.release()
 
 

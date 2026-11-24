@@ -193,6 +193,9 @@ def build_request(command, tags):
                 "include_bucket_sum": tags.get_bool(
                     _field(VISUALIZATION_ROOT, "IncludeSum"), True
                 ),
+                "include_cumulative": tags.get_bool(
+                    _field(VISUALIZATION_ROOT, "IncludeCumulative"), True
+                ),
                 "threshold": {
                     "zlp": tags.get_float(
                         _field(VISUALIZATION_ROOT, "ZLPThreshold"), 0.0
@@ -203,6 +206,9 @@ def build_request(command, tags):
                 },
             },
         }
+
+    if command == "restart_accumulation":  # new cumulative sum in the receiver (no receiver restart)
+        return {"command": "set_runtime", "thinned_stream": {"accumulation": {"action": "restart"}}}
 
     if command in ("configure_burst", "arm_burst"):
         action = "arm" if command == "arm_burst" else ""
@@ -266,6 +272,7 @@ def initialize_defaults(tags):
         ("long", _field(VISUALIZATION_ROOT, "RepresentativeFrame"), 64),
         ("bool", _field(VISUALIZATION_ROOT, "IncludeRepresentative"), True),
         ("bool", _field(VISUALIZATION_ROOT, "IncludeSum"), True),
+        ("bool", _field(VISUALIZATION_ROOT, "IncludeCumulative"), True),
         ("float", _field(VISUALIZATION_ROOT, "ZLPThreshold"), 0.0),
         ("float", _field(VISUALIZATION_ROOT, "CoreLossThreshold"), 0.0),
         ("string", _field(BURST_ROOT, "ProcessingStage"), "corrected"),
@@ -416,6 +423,7 @@ class PersistentTagMailbox(object):
                 thinned.get("include_representative_frame"),
             ),
             ("bool", "IncludeSum", thinned.get("include_bucket_sum")),
+            ("bool", "IncludeCumulative", thinned.get("include_cumulative")),
         )
         burst_fields = (
             ("string", "ProcessingStage", burst.get("processing_stage")),

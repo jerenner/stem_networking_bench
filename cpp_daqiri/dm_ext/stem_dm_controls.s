@@ -144,6 +144,7 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("viz-representative", STEMReadNumber(visual + "RepresentativeFrame", 64));
         self.DLGValue("viz-include-representative", STEMReadBoolean(visual + "IncludeRepresentative", 1));
         self.DLGValue("viz-include-sum", STEMReadBoolean(visual + "IncludeSum", 1));
+        self.DLGValue("viz-include-cumulative", STEMReadBoolean(visual + "IncludeCumulative", 1));
         self.DLGValue("viz-zlp", STEMReadNumber(visual + "ZLPThreshold", 0));
         self.DLGValue("viz-core", STEMReadNumber(visual + "CoreLossThreshold", 0));
 
@@ -304,6 +305,7 @@ class STEMDAQControlPalette : UIFrame
         tags.TagGroupSetTagAsLong(root + "RepresentativeFrame", self.LookupElement("viz-representative").DLGGetValue());
         tags.TagGroupSetTagAsBoolean(root + "IncludeRepresentative", self.LookupElement("viz-include-representative").DLGGetValue());
         tags.TagGroupSetTagAsBoolean(root + "IncludeSum", self.LookupElement("viz-include-sum").DLGGetValue());
+        tags.TagGroupSetTagAsBoolean(root + "IncludeCumulative", self.LookupElement("viz-include-cumulative").DLGGetValue());
         tags.TagGroupSetTagAsNumber(root + "ZLPThreshold", self.LookupElement("viz-zlp").DLGGetValue());
         tags.TagGroupSetTagAsNumber(root + "CoreLossThreshold", self.LookupElement("viz-core").DLGGetValue());
     }
@@ -312,6 +314,13 @@ class STEMDAQControlPalette : UIFrame
     {
         self.StoreVisualization();
         self.QueueCommand("apply_visualization");
+    }
+
+    void OnRestartAccumulation(object self)
+    {
+        if (!OKCancelDialog("Start a new cumulative sum on the receiver? The current cumulative image is discarded (no receiver restart; save it first with File > Save if needed)."))
+            return;
+        self.QueueCommand("restart_accumulation");
     }
 
     void StoreBurst(object self)
@@ -468,10 +477,11 @@ class STEMDAQControlPalette : UIFrame
         items.DLGAddElement(STEMLabeledField("Processing stage", STEMStageChoice("viz-stage", STEMReadString(root + "ProcessingStage", "corrected"))));
         items.DLGAddElement(STEMLabeledField("Total refresh Hz", DLGCreateRealField(STEMReadNumber(root + "RefreshHz", 1), 10, 3).DLGIdentifier("viz-rate")));
         items.DLGAddElement(STEMLabeledField("Representative frame", DLGCreateIntegerField(STEMReadNumber(root + "RepresentativeFrame", 64), 10).DLGIdentifier("viz-representative")));
-        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Single frame", STEMReadBoolean(root + "IncludeRepresentative", 1)).DLGIdentifier("viz-include-representative"), DLGCreateCheckBox("128-frame sum", STEMReadBoolean(root + "IncludeSum", 1)).DLGIdentifier("viz-include-sum")));
+        items.DLGAddElement(DLGGroupItems(DLGCreateCheckBox("Single frame", STEMReadBoolean(root + "IncludeRepresentative", 1)).DLGIdentifier("viz-include-representative"), DLGCreateCheckBox("128-frame sum", STEMReadBoolean(root + "IncludeSum", 1)).DLGIdentifier("viz-include-sum"), DLGCreateCheckBox("Cumulative", STEMReadBoolean(root + "IncludeCumulative", 1)).DLGIdentifier("viz-include-cumulative")));
         items.DLGAddElement(STEMLabeledField("ZLP threshold", DLGCreateRealField(STEMReadNumber(root + "ZLPThreshold", 0), 12, 3).DLGIdentifier("viz-zlp")));
         items.DLGAddElement(STEMLabeledField("CoreLoss threshold", DLGCreateRealField(STEMReadNumber(root + "CoreLossThreshold", 0), 12, 3).DLGIdentifier("viz-core")));
-        items.DLGAddElement(DLGCreatePushButton("Apply visualization settings", "OnApplyVisualization"));
+        items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Apply visualization settings", "OnApplyVisualization"), DLGCreatePushButton("Restart accumulation", "OnRestartAccumulation")));
+        items.DLGAddElement(DLGCreateLabel("Column profiles (spectra) of the sum and the cumulative image open next to the images."));
         return box;
     }
 

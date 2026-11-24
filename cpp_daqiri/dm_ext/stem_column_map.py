@@ -100,3 +100,18 @@ def effective_map(metadata, own_map):
     if mapped is not None:
         return "receiver:{}".format(remap.get("name", "?")), mapped
     return ("gui" if own_map is not None else "off"), own_map
+
+
+IMAGING_ROWS = slice(32, 992)  # rows 32..991; the first/last 32 rows are reference (BLR) rows
+
+
+def column_profile(image):
+    """Same as the Qt GUI's column_profile: per column, the mean over the imaging rows of the finite pixels (float64);
+    a column without a finite pixel gives NaN. Images that are not 1024 rows tall use all rows."""
+    image = np.asarray(image)
+    rows = image[IMAGING_ROWS] if image.ndim == 2 and image.shape[0] == FRAME_SHAPE[0] else image
+    finite = np.isfinite(rows)
+    counts = finite.sum(axis=0)
+    total = np.where(finite, rows, 0.0).sum(axis=0, dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(counts > 0, total / np.maximum(counts, 1), np.nan)

@@ -77,7 +77,7 @@ class StreamProtocolTest(unittest.TestCase):
 class DigitalMicrographAdapterTest(unittest.TestCase):
     def test_passes_an_owning_array_to_create_image(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",))
+        viewer = DigitalMicrographViewer(dm, ("representative",), profile_products=())
         source = np.arange(12, dtype="<f4").reshape(3, 4)
         _topic, metadata, arrays = decode_product(product_parts(source))
         self.assertFalse(arrays["representative"].flags.owndata)
@@ -87,7 +87,7 @@ class DigitalMicrographAdapterTest(unittest.TestCase):
 
     def test_reuses_window_and_updates_mapped_storage(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm, ("representative",))
+        viewer = DigitalMicrographViewer(dm, ("representative",), profile_products=())
         first = np.arange(12, dtype=np.float32).reshape(3, 4)
         second = first + 100
         _topic, metadata, arrays = decode_product(product_parts(first))
@@ -103,7 +103,7 @@ class DigitalMicrographAdapterTest(unittest.TestCase):
 
     def test_creates_independent_receiver_and_product_windows(self):
         dm = FakeDM()
-        viewer = DigitalMicrographViewer(dm)
+        viewer = DigitalMicrographViewer(dm, ("representative", "sum"), profile_products=())
         source = np.ones((2, 3), dtype=np.float32)
         for receiver, name in ((0, "representative"), (0, "sum"), (1, "sum")):
             _topic, metadata, arrays = decode_product(
