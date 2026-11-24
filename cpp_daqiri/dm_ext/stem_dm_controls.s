@@ -37,6 +37,7 @@ number STEMStageIndex(string stage)
     if (stage == "dark_blr") return 2;
     if (stage == "corrected") return 3;
     if (stage == "thresholded") return 4;
+    if (stage == "raw_filtered") return 5;
     return 3;
 }
 
@@ -47,6 +48,7 @@ string STEMStageName(number index)
     if (index == 2) return "dark_blr";
     if (index == 3) return "corrected";
     if (index == 4) return "thresholded";
+    if (index == 5) return "raw_filtered";
     return "corrected";
 }
 
@@ -59,6 +61,7 @@ taggroup STEMStageChoice(string identifier, string initialStage)
     choice.DLGAddChoiceItemEntry("dark_blr");
     choice.DLGAddChoiceItemEntry("corrected");
     choice.DLGAddChoiceItemEntry("thresholded");
+    choice.DLGAddChoiceItemEntry("raw_filtered");
     return choice;
 }
 
@@ -69,13 +72,24 @@ taggroup STEMLabeledField(string label, taggroup field)
 
 class STEMDAQControlPalette : UIFrame
 {
+    number tickTask;          // periodic main-thread task: refreshes the read-only status fields every 0.5 s
+    number modeWaitSequence;  // request sequence of a queued mode_preview whose reply the tick is waiting for (0 = none)
+    number modeWaitTicks;
+
     void RequestViewerStop(object self)
     {
         GetPersistentTagGroup().TagGroupSetTagAsBoolean(STEMRoot() + ":Viewer:StopRequested", 1);
     }
 
+    void StopTick(object self)
+    {
+        if (tickTask != 0) RemoveMainThreadTask(tickTask);
+        tickTask = 0;
+    }
+
     ~STEMDAQControlPalette(object self)
     {
+        self.StopTick();
         self.RequestViewerStop();
     }
 
@@ -219,7 +233,66 @@ class STEMDAQControlPalette : UIFrame
     void OnStart(object self) { self.QueueCommand("start_acquisition"); }
     void OnStop(object self) { self.QueueCommand("stop_acquisition"); }
     void OnRefresh(object self) { self.ReloadSettings(); }
-    void OnStopViewer(object self) { self.RequestViewerStop(); self.Close(); }
+    void OnStopViewer(object self) { self.StopTick(); self.RequestViewerStop(); self.Close(); }
+
+    void RefreshMode(object self)
+    {
+        string st = STEMRoot() + ":State:Mode:";
+        self.DLGValue("mode-current", STEMReadString(st + "Current", "state not read yet"));
+        self.DLGValue("mode-badge0", STEMReadString(st + "Badge0", ""));
+        self.DLGValue("mode-badge1", STEMReadString(st + "Badge1", ""));
+        self.DLGValue("mode-badge2", STEMReadString(st + "Badge2", ""));
+        self.DLGValue("mode-badge3", STEMReadString(st + "Badge3", ""));
+        self.DLGValue("mode-badge4", STEMReadString(st + "Badge4", ""));
+        self.DLGValue("mode-badge5", STEMReadString(st + "Badge5", ""));
+        self.DLGValue("mode-badge6", STEMReadString(st + "Badge6", ""));
+        self.DLGValue("mode-badge7", STEMReadString(st + "Badge7", ""));
+        self.DLGValue("mode-message", STEMReadString(st + "Message", ""));
+        number index = self.LookupElement("mode-choice").DLGGetValue();
+        self.DLGValue("mode-desc", STEMReadString(STEMRoot() + ":Control:Mode:Desc" + index, ""));
+    }
+
+    // "Switch mode...": ask the viewer for the exact changes; OnTick shows them for confirmation when the reply arrives.
+    void OnModeSwitch(object self)
+    {
+        taggroup tags = GetPersistentTagGroup();
+        tags.TagGroupSetTagAsLong(STEMRoot() + ":Control:Mode:Index", self.LookupElement("mode-choice").DLGGetValue());
+        self.QueueCommand("mode_preview");
+        number sequence = 0;
+        tags.TagGroupGetTagAsLong(STEMRoot() + ":Control:Request:Sequence", sequence);
+        modeWaitSequence = sequence;
+        modeWaitTicks = 0;
+        self.DLGValue("mode-message", "Reading the receiver state...");
+    }
+
+    void OnTick(object self)
+    {
+        self.RefreshStatus();
+        self.RefreshMode();
+        if (modeWaitSequence <= 0) return;
+        string st = STEMRoot() + ":State:Mode:";
+        if (STEMReadNumber(st + "PlanSequence", 0) != modeWaitSequence)
+        {
+            modeWaitTicks = modeWaitTicks + 1;
+            if (modeWaitTicks > 20)
+            {
+                modeWaitSequence = 0;
+                self.DLGValue("mode-message", "No reply from the DM viewer within 10 s (is stem_dm_viewer.py running?)");
+            }
+            return;
+        }
+        modeWaitSequence = 0;  // cleared before the modal dialog so a re-entrant tick does not show it twice
+        string text = STEMReadString(st + "PlanText", "");
+        if (STEMReadBoolean(st + "PlanOK", 0))
+        {
+            if (OKCancelDialog(text + "\n\nSwitch now?"))
+                self.QueueCommand("mode_apply");
+            else
+                GetPersistentTagGroup().TagGroupSetTagAsString(st + "Message", "Switch cancelled; nothing was sent.");
+        }
+        else
+            OKDialog(text);
+    }
 
     void StoreVisualization(object self)
     {
@@ -353,6 +426,36 @@ class STEMDAQControlPalette : UIFrame
         items.DLGAddElement(STEMLabeledField("Message", DLGCreateStringField("", 28).DLGIdentifier("status-message")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Start acquisition", "OnStart"), DLGCreatePushButton("Stop acquisition", "OnStop"), DLGCreatePushButton("Refresh", "OnRefresh")));
         items.DLGAddElement(DLGCreatePushButton("Stop DM viewer and close", "OnStopViewer"));
+        return box;
+    }
+
+    taggroup CreateModeBox(object self)
+    {
+        string root = STEMRoot() + ":Control:Mode:";
+        taggroup items;
+        taggroup box = DLGCreateBox("Acquisition mode (same modes as the Qt GUI)", items);
+        items.DLGAddElement(STEMLabeledField("Current mode", DLGCreateStringField("state not read yet", 40).DLGIdentifier("mode-current")));
+        items.DLGAddElement(DLGCreateLabel("Receiver now:"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge0"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge1"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge2"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge3"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge4"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge5"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge6"));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-badge7"));
+        number count = STEMReadNumber(root + "Count", 0);
+        number initial = STEMReadNumber(root + "Index", 0);
+        taggroup entries;
+        taggroup choice = DLGCreateChoice(entries, initial).DLGIdentifier("mode-choice");
+        if (count <= 0) choice.DLGAddChoiceItemEntry("(no modes: start stem_dm_viewer.py first)");
+        for (number i = 0; i < count; i++)
+            choice.DLGAddChoiceItemEntry(STEMReadString(root + "Label" + i, "mode " + i));
+        items.DLGAddElement(STEMLabeledField("Switch to", choice));
+        items.DLGAddElement(DLGCreateStringField("", 60).DLGIdentifier("mode-desc"));
+        items.DLGAddElement(DLGCreatePushButton("Switch mode...", "OnModeSwitch"));
+        items.DLGAddElement(STEMLabeledField("Result", DLGCreateStringField("", 48).DLGIdentifier("mode-message")));
+        items.DLGAddElement(DLGCreateLabel("Shows exactly what will change before anything is sent. The sensor map is a start-up setting."));
         return box;
     }
 
@@ -548,6 +651,7 @@ class STEMDAQControlPalette : UIFrame
         taggroup dialog = DLGCreateDialog("STEM DAQ Control", items);
         taggroup tabs = DLGCreateTabList(0);
         taggroup statusTab = tabs.DLGAddTab("Status");
+        taggroup modeTab = tabs.DLGAddTab("Mode");
         taggroup visualizationTab = tabs.DLGAddTab("Visualization");
         taggroup burstTab = tabs.DLGAddTab("Burst");
         taggroup cameraTab = tabs.DLGAddTab("Camera");
@@ -558,6 +662,7 @@ class STEMDAQControlPalette : UIFrame
         taggroup extraBiasTab = tabs.DLGAddTab("Rails");
         taggroup linkTab = tabs.DLGAddTab("Links");
         statusTab.DLGAddElement(self.CreateStatusBox());
+        modeTab.DLGAddElement(self.CreateModeBox());
         visualizationTab.DLGAddElement(self.CreateVisualizationBox());
         burstTab.DLGAddElement(self.CreateBurstBox());
         cameraTab.DLGAddElement(self.CreateCameraBox());
@@ -576,6 +681,9 @@ class STEMDAQControlPalette : UIFrame
     object Init(object self)
     {
         self.super.Init(self.CreateDialog());
+        modeWaitSequence = 0;
+        modeWaitTicks = 0;
+        tickTask = AddMainThreadPeriodicTask(self, "OnTick", 0.5);
         return self;
     }
 }

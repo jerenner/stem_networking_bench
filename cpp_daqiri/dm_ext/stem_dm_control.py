@@ -32,6 +32,8 @@ CAMERA_ROOT = TAG_ROOT + ":Control:Camera"
 SCAN_ROOT = TAG_ROOT + ":Control:Scan"
 OPS_ROOT = TAG_ROOT + ":Control:Ops"
 OPS_STATE_ROOT = TAG_ROOT + ":State:Ops"
+MODE_ROOT = TAG_ROOT + ":Control:Mode"
+MODE_STATE_ROOT = TAG_ROOT + ":State:Mode"
 
 STAGES = (
     "raw",
@@ -39,6 +41,7 @@ STAGES = (
     "dark_blr",
     "corrected",
     "thresholded",
+    "raw_filtered",  # bad-pixel filtered integer raw (used by the Raw bursts and Dark acquisition modes)
 )
 
 
@@ -97,6 +100,10 @@ def build_request(command, tags):
 
     if command in ("start_acquisition", "stop_acquisition", "get_state"):
         return {"command": command}
+
+    # Acquisition modes: handled in this process by stem_dm_modes.ModeController (same plan as the Qt GUI).
+    if command in ("mode_preview", "mode_apply"):
+        return {"command": "dm." + command, "index": tags.get_long(_field(MODE_ROOT, "Index"), 0)}
 
     # Orchestrated operations: served by stem_ops_sidecar.py, not by the receiver supervisor.
     if command == "ops_refresh":
@@ -591,8 +598,9 @@ class ZmqControlClient(object):
 class DMControlBridge(object):
     """Service palette commands and periodic state polls from the image loop."""
 
-    def __init__(self, mailbox, client, state_poll_seconds=1.0, ops_client=None, ops_poll_seconds=2.0):
+    def __init__(self, mailbox, client, state_poll_seconds=1.0, ops_client=None, ops_poll_seconds=2.0, modes=None):
         self.mailbox = mailbox
+        self.modes = modes  # stem_dm_modes.ModeController or None (palette Mode tab then reports that it is unavailable)
         self.client = client
         self.state_poll_seconds = float(state_poll_seconds)
         self.next_state_poll = 0.0
@@ -608,6 +616,25 @@ class DMControlBridge(object):
         except Exception as error:
             return {"ok": False, "error": "ops sidecar unreachable: {}".format(error)}
 
+    def _publish_state(self, state):
+        self.mailbox.publish_state(state)
+        if self.modes is not None:
+            from stem_dm_modes import publish_mode_state
+            publish_mode_state(self.mailbox.tags, state)
+
+    def _mode_request(self, sequence, request):
+        if self.modes is None:
+            error = "acquisition modes unavailable (stem_dm_modes / scripts/acquisition_modes.py not importable)"
+            tags = self.mailbox.tags
+            tags.set_string(_field(MODE_STATE_ROOT, "Message"), error)
+            tags.set_string(_field(MODE_STATE_ROOT, "PlanText"), error)
+            tags.set_bool(_field(MODE_STATE_ROOT, "PlanOK"), False)
+            tags.set_long(_field(MODE_STATE_ROOT, "PlanSequence"), sequence)
+            return {"ok": False, "error": error}
+        if request["command"] == "dm.mode_preview":
+            return self.modes.preview(sequence, int(request["index"]))
+        return self.modes.apply(int(request["index"]))  # the state poll right after this shows the new mode
+
     def tick(self, now=None):
         now = time.monotonic() if now is None else float(now)
         try:
@@ -621,6 +648,11 @@ class DMControlBridge(object):
             return response
         if pending is not None:
             sequence, request = pending
+            if str(request.get("command", "")).startswith("dm.mode_"):
+                response = self._mode_request(sequence, request)
+                self.mailbox.publish_response(sequence, response)
+                self.next_state_poll = now + 0.2
+                return response
             if str(request.get("command", "")).startswith("ops."):
                 response = self._ops_request(request)
                 self.mailbox.publish_response(sequence, response)
@@ -633,7 +665,7 @@ class DMControlBridge(object):
                 response = {"ok": False, "error": str(error)}
             self.mailbox.publish_response(sequence, response)
             if response.get("ok"):
-                self.mailbox.publish_state(response)
+                self._publish_state(response)
             else:
                 self.mailbox.publish_error(
                     response.get("error", "control rejected")
@@ -655,7 +687,7 @@ class DMControlBridge(object):
         else:
             self.next_state_poll = now + self.state_poll_seconds
             if response.get("ok"):
-                self.mailbox.publish_state(response)
+                self._publish_state(response)
             else:
                 self.mailbox.publish_error(
                     response.get("error", "control rejected")

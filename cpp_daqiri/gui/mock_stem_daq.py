@@ -451,6 +451,8 @@ def main() -> None:
     parser.add_argument("--control-endpoint", default="tcp://127.0.0.1:5557")
     parser.add_argument("--height", type=int, default=256)
     parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--always-float", action="store_true",
+                        help="behave like a receiver started with processor.always_float (runtime dark/BLR/stage switching)")
     args = parser.parse_args()
 
     context = zmq.Context.instance()
@@ -461,6 +463,8 @@ def main() -> None:
     poller = zmq.Poller()
     poller.register(control, zmq.POLLIN)
     state = initial_state(args.pub_endpoint, args.control_endpoint)
+    if args.always_float:
+        _processor_state(state).update({"always_float": True, "runtime_switchable": True})
     running = True
 
     def stop(*_args) -> None:

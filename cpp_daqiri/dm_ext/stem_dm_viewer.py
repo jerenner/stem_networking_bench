@@ -73,6 +73,13 @@ except ImportError as error:
         "restart DigitalMicrograph."
     ) from error
 
+try:  # acquisition modes reuse the Qt GUI's scripts/acquisition_modes.py; the viewer still runs without them
+    import stem_dm_modes  # noqa: E402
+    MODES_IMPORT_ERROR = None
+except Exception as error:  # pragma: no cover - only when the repo's scripts/ folder is missing
+    stem_dm_modes = None
+    MODES_IMPORT_ERROR = error
+
 
 class DMImageWindow(object):
     """One persistent DigitalMicrograph image and its mapped NumPy storage."""
@@ -201,11 +208,18 @@ def run(dm_module):
         control_mailbox = PersistentTagMailbox(control_tags)
         control_client = ZmqControlClient(zmq, CONTROL_ENDPOINT)
         ops_client = ZmqControlClient(zmq, OPS_ENDPOINT, receive_timeout_ms=1500) if ENABLE_OPS else None
+        modes = None
+        if stem_dm_modes is not None:
+            stem_dm_modes.publish_mode_table(control_tags)
+            modes = stem_dm_modes.ModeController(control_tags, control_client)
+        else:
+            print("Acquisition modes unavailable: {}".format(MODES_IMPORT_ERROR))
         control_bridge = DMControlBridge(
             control_mailbox,
             control_client,
             state_poll_seconds=CONTROL_STATE_POLL_SECONDS,
             ops_client=ops_client,
+            modes=modes,
         )
         control_mailbox.set_engine_online(True)
         # Fetch initial values before constructing the palette so fields match
