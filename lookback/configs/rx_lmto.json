@@ -1,0 +1,58 @@
+{
+ "name": "rx_lmto",
+ "description": "Full 1024x3840 DoEELS frames of an LMTO particle, generated on the GPU by the receiver's synthetic 'spectrum' source (stem_daqiri_rx, source: synthetic) from the expected spectrum of each scene. Events are scheduled in the receiver YAML, either as a scene switch or as a scale factor on an energy window. Illustrative, not a measured experiment.",
+ "geometry": {
+  "height": 1024, "width": 3840, "half_rows": 512, "reference_rows_per_half": 8, "blr_row_offset": 2,
+  "blr_rows_per_half": 6, "zlp_width": 768, "zlp_lanes": 4, "zlp_lane_width": 192, "zlp_group_columns": 4,
+  "core_group_columns": 16,
+  "note": "Assumed full-frame layout: per half, 8 reference rows at the outer edge (6 of them BLR rows), then 504 imaging rows toward the centre. Only the receiver's 1024x3840 frame shape and native tile map are fixed."
+ },
+ "timing": {
+  "frame_period_us": 27.2, "frames_per_bucket": 16,
+  "note": "frame_period_us sets the dose per frame (that of the 128-row fast-ROI frame of the offline prototype, so detection statistics are comparable); the receiver's frame rate is set by its target_gbps and is independent."
+ },
+ "beam": {"current_pA": 250.0, "profile_center_row": 511.5, "profile_sigma_rows": 48.0},
+ "spectrometer": {
+  "dispersion_eV_per_column": 0.25773195876288657, "zlp_stitched_column": 52.0, "zlp_sigma_eV": 0.35,
+  "stitched_columns": 3264
+ },
+ "specimen": {
+  "library": "data/lmto_gosh_200keV.h5", "thickness_over_lambda": 0.3, "library_thickness_over_lambda": 0.3,
+  "fine_grid_eV": [-20.0, 860.0, 0.05], "max_plural_order": 6,
+  "white_lines": {
+   "Mn_L23": {"fraction": 0.45, "L3_eV": 641.5, "L2_eV": 652.5, "gamma_L3_eV": 1.6, "gamma_L2_eV": 2.2, "L3_over_L2": 2.5},
+   "Ti_L23": {"fraction": 0.4, "L3_eV": 458.8, "L2_eV": 464.2, "gamma_L3_eV": 1.0, "gamma_L2_eV": 1.4, "L3_over_L2": 0.8}
+  }
+ },
+ "detector": {
+  "pedestal_adu": 1700.0, "pedestal_rms_adu": 40.0, "read_noise_adu": 2.5,
+  "gain_core_adu": 100.0, "gain_zlp_adu": 35.0, "adc_max": 4095, "seed": 20261206,
+  "note": "One electron deposits a fixed gain_core_adu (core-loss columns) or gain_zlp_adu (ZLP columns) in a single pixel; no charge sharing, no X-rays."
+ },
+ "scenes": [
+  {"name": "baseline"},
+  {"name": "thicker", "thickness_over_lambda": 0.34},
+  {"name": "mn_reduced", "white_lines": {"Mn_L23": {"L3_eV": 640.0, "L2_eV": 651.0, "L3_over_L2": 4.0}}}
+ ],
+ "trigger": {
+  "watch": [
+   {"name": "mn_l", "window_eV": [636.0, 660.0], "change": 0.10, "frames_per_sample": 8}
+  ],
+  "watch_note": "Each watched window becomes a projection and a statistic window/total whose CUSUM is tuned to the given relative change. rx_model.py --watch NAME:LO:HI[:CHANGE[:M]] replaces this list.",
+  "reduction": {"core_threshold_adu": 40.0, "core_cap_electrons": 3.5, "xray_sum3x3_threshold_adu": 3000.0, "xray_veto_radius": 4},
+  "projections": [
+   {"name": "total", "window_eV": [-10.0, 830.0]},
+   {"name": "zlp", "window_eV": [-1.5, 1.5], "align": false},
+   {"name": "zlp_E", "window_eV": [-1.5, 1.5], "weight": "energy", "align": false}
+  ],
+  "alignment": {"num": "zlp_E", "den": "zlp"},
+  "statistics": [],
+  "cusum": {
+   "warmup_frames": 1024, "relearn_frames": 1024, "settle_frames": 16, "ewma_frames": 2048,
+   "baseline_freeze_fraction": 0.33, "update_gate_z": 5.0, "k": 0.25, "h": 22.0, "z_clip": 8.0,
+   "fast_z": 10.0, "fast_consecutive": 2, "min_denominator": 1.0, "false_alarm_frames": 1e7,
+   "freeze_variance": false
+  },
+  "capture": {"pre_frames": 256, "post_frames": 128, "onset_margin_frames": 32, "spectra_pre_frames": 4096}
+ }
+}

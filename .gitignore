@@ -38,3 +38,15 @@ cpp_daqiri/benchmarks/sweep_*/
 cpp_daqiri/benchmarks/logs_tx_*/
 cpp_daqiri/benchmarks/logs_rx_*/
 cpp_daqiri/benchmarks/logs_*.driver.log
+
+# Look-back recorder (lookback/). Kept: its two small model inputs and its result figures.
+# Local only: the measured-burst data (9.8 GB, made by lookback_py/measured_prep.py), raw run
+# logs, and built binaries.
+lookback/data/measured/
+!lookback/data/lmto_gosh_200keV.h5
+!lookback/data/detector_small_256x3840.npz
+!lookback/results/**/*.png
+lookback/results/**/*.log
+lookback/cpp/engine_test
+lookback/cpp/lookback_bench
+.ruff_cache/

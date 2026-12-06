@@ -16,7 +16,9 @@
 
 namespace stem {
 
-enum class SyntheticPattern : uint32_t { kRamp, kWalkingDot };
+// kSpectrum payloads are rewritten for every burst by SyntheticSpectrum (rx/stem_synthetic_spectrum.h);
+// the pool is generated with zero payloads.
+enum class SyntheticPattern : uint32_t { kRamp, kWalkingDot, kSpectrum };
 
 STEM_SYNTH_HD inline void synthetic_le16(uint8_t* dst, uint16_t value) {
   dst[0] = value & 255u;
@@ -106,6 +108,7 @@ struct SyntheticLayout {
   }
   STEM_SYNTH_HD uint16_t sample(uint32_t frame_index, uint32_t tile_index,
                                uint32_t sample_index) const {
+    if (pattern == SyntheticPattern::kSpectrum) { return 0; }
     if (pattern == SyntheticPattern::kWalkingDot) {
       const uint32_t dot =
           (frame_index * 31u + tile_index * 7u + receiver * 13u) % TILE_SAMPLES;

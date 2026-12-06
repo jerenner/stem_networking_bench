@@ -94,6 +94,33 @@ polling, GPUDirect, PCIe ingress, or NIC/GPU topology. See
 for configuration, metric interpretation, Docker commands, memory behavior,
 and host/GPU validation procedures.
 
+## Triggered look-back recorder (optional, off by default)
+
+`stem_daqiri_rx` can keep the most recent raw frames in a ring in GPU memory,
+watch the spectrum of every frame for a change, and save the raw frames from
+before the change to some time after it. The code, its tests, and the measured
+results are in [`../lookback/`](../lookback/README.md).
+
+It is off at two levels, and no config in `configs/` enables it:
+
+- **Build:** the recorder is compiled in only with
+  `-DSTEM_DAQIRI_ENABLE_LOOKBACK=ON` (default `OFF`). A receiver built without
+  it refuses a config that has `lookback.enabled: true`.
+- **Config:** with the recorder compiled in, it runs only when the receiver
+  YAML has a `lookback:` block with `enabled: true`. The default is `false`,
+  and the frame path then has one null-pointer check and nothing else.
+
+When enabled it needs `uint16` raw samples, exactly one receiver per process,
+and `lookback.plan_dir` (written by `lookback/lookback_py/rx_model.py` or
+`plan.py`). It taps the raw gathered bucket before the receiver's corrections
+and does its own reduction, so none of the processor stages has to be on.
+Example configs: `../lookback/configs/rx/*.yaml`. Build and run wrappers:
+`../lookback/scripts/build_rx_lookback.sh` and `run_rx_lookback.sh`.
+
+The synthetic source also has a third payload pattern for testing it,
+`payload_pattern: spectrum` with a `synthetic.spectrum` block: simulated
+detector spectra with scripted changes, written into the packets on the GPU.
+
 ## RX-Only Production
 
 Config: `configs/stem_rx_igx_production.yaml`
@@ -1336,6 +1363,8 @@ a live 100 Gb/s stream and therefore is not a receiver keep-up test.
 | `tx/stem_tx_main.cpp` | paced STEM TX |
 | `rx/stem_rx_main.cpp` | daqiri RX, frame assembly, output sink |
 | `rx/stem_synthetic_source.{cu,h}` | GPU packet-pool generation and assembled-frame validation |
+| `rx/stem_synthetic_spectrum.{cu,h}` | synthetic `spectrum` payload: simulated spectra with scripted changes |
+| `rx/stem_lookback_tap.{cpp,h}` | optional look-back recorder tap (`STEM_DAQIRI_ENABLE_LOOKBACK`, `lookback:` block); recorder in `../lookback/cpp` |
 | `rx/stem_aux_output.{cpp,h}` | controlled burst and latest-only PUB outputs |
 | `rx/stem_control_server.{cpp,h}` | JSON-over-ZeroMQ REP control transport |
 | `gui/stem_daq_gui.py` | PySide6 live viewer and DAQ controller |

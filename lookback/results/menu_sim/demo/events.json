@@ -1,0 +1,7 @@
+[
+ {"label": "mn_up_15pct", "start_frame": 4000, "frames": 3000, "window_eV": [636.0, 660.0], "scale": 1.15},
+ {"label": "o_down_25pct", "start_frame": 10000, "frames": 3000, "window_eV": [532.0, 575.0], "scale": 0.75},
+ {"label": "mn_reduced", "start_frame": 16000, "frames": 3000, "scene": 2},
+ {"label": "thicker", "start_frame": 22000, "frames": 5000, "scene": 1},
+ {"label": "mn_ramp_12pct", "start_frame": 31000, "frames": 12000, "window_eV": [636.0, 660.0], "scale": 1.12, "ramp_frames": 8000}
+]

@@ -1,0 +1,49 @@
+{
+ "plan_dir": "/model/plan",
+ "capture_dir": "/captures",
+ "ring_buckets": 64,
+ "max_inflight": 8,
+ "staging_buckets": 40,
+ "frames_per_bucket": 16,
+ "frame_bytes": 7864320,
+ "device_bytes": 8069280384,
+ "pinned_bytes": 5140480000,
+ "buckets": 3214,
+ "frames": 51424,
+ "first_frame": 0,
+ "gaps": 0,
+ "elapsed_s": 15.00113495,
+ "triggers": 4,
+ "captures": 4,
+ "capture_frames": 1587,
+ "capture_bytes_copied": 12480675840,
+ "capture_bytes_written": 12480675840,
+ "staging_waits": 0,
+ "staging_wait_s": 0,
+ "hot_overflows": 0,
+ "handoff_to_decision_ms": {"n": 3214, "mean": 5.8181, "p50": 5.82822, "p90": 5.85615, "p99": 5.88233, "max": 6.47761},
+ "decision_latency_ms": {"n": 3214, "mean": 4.1107, "p50": 4.12213, "p90": 4.15054, "p99": 4.18, "max": 4.68529},
+ "bucket_gpu_ms": {"n": 3214, "mean": 4.10976, "p50": 4.12125, "p90": 4.14966, "p99": 4.17869, "max": 4.68438},
+ "bucket_host_ms": {"n": 3214, "mean": 0.000943941, "p50": 0.00056, "p90": 0.00171, "p99": 0.00603, "max": 0.026831},
+ "ring_copy_ms": {"n": 3214, "mean": 0.631384, "p50": 0.630464, "p90": 0.632832, "p99": 0.67584, "max": 0.685632},
+ "producer_wait_ms": {"n": 3214, "mean": 4.35302e-05, "p50": 3e-05, "p90": 0.0001, "p99": 0.00019, "max": 0.00138},
+ "trigger_list": [
+  {"frame": 4103, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": 1, "onset_estimate": 4016, "z": 2.1327584588086226, "g": 13.431401716337749, "baseline": 0.00034150072590122781, "sigma": 3.130023562860921e-05, "value": 0.00040825656820084712, "k": 0.51949300889646866, "h": 12.419510852393213},
+  {"frame": 7119, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": -1, "onset_estimate": 6968, "z": -2.8861256290426072, "g": 11.863892218302095, "baseline": 0.0003915091872139922, "sigma": 3.2484388362593165e-05, "value": 0.00029775516141693865, "k": 0.5947165101453783, "h": 10.928515659174879},
+  {"frame": 31095, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": -1, "onset_estimate": 31000, "z": -1.0857730669639463, "g": 11.348212031650126, "baseline": 0.00034041853828188645, "sigma": 2.9887010336706595e-05, "value": 0.00030796802740621737, "k": 0.58846285330635462, "h": 11.039081691182371},
+  {"frame": 34239, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": 1, "onset_estimate": 33968, "z": 2.29720993982989, "g": 14.441387466045697, "baseline": 0.00030755777806301134, "sigma": 2.9747884363230137e-05, "value": 0.00037589491371113376, "k": 0.49897249830346957, "h": 12.897452393200206}
+ ],
+ "capture_list": [
+  {"index": 0, "start": 3847, "end": 4231, "frames": 385, "height": 1024, "width": 3840, "dtype": "uint16", "truncated_start": false, "end_truncated": false, "spectra_start": 7, "spectra_end": 4231, "columns": 3264, "projections": 4, "bytes_copied": 3027763200, "bytes_written": 3027763200, "t_opened": 1.198070153, "t_closed": 1.2365130580000001, "t_copied": 1.3137970569999999, "t_written": 1.8056541209999999, "triggers": [{"frame": 4103, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": 1, "onset_estimate": 4016, "z": 2.1327584588086226, "g": 13.431401716337749, "baseline": 0.00034150072590122781, "sigma": 3.130023562860921e-05, "value": 0.00040825656820084712, "k": 0.51949300889646866, "h": 12.419510852393213}]},
+  {"index": 1, "start": 6863, "end": 7247, "frames": 385, "height": 1024, "width": 3840, "dtype": "uint16", "truncated_start": false, "end_truncated": false, "spectra_start": 3023, "spectra_end": 7247, "columns": 3264, "projections": 4, "bytes_copied": 3027763200, "bytes_written": 3027763200, "t_opened": 2.0824415589999998, "t_closed": 2.1208703139999998, "t_copied": 2.1981303219999999, "t_written": 2.7325002110000001, "triggers": [{"frame": 7119, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": -1, "onset_estimate": 6968, "z": -2.8861256290426072, "g": 11.863892218302095, "baseline": 0.0003915091872139922, "sigma": 3.2484388362593165e-05, "value": 0.00029775516141693865, "k": 0.5947165101453783, "h": 10.928515659174879}]},
+  {"index": 2, "start": 30839, "end": 31223, "frames": 385, "height": 1024, "width": 3840, "dtype": "uint16", "truncated_start": false, "end_truncated": false, "spectra_start": 26999, "spectra_end": 31223, "columns": 3264, "projections": 4, "bytes_copied": 3027763200, "bytes_written": 3027763200, "t_opened": 9.0710929119999992, "t_closed": 9.109898544, "t_copied": 9.1868328970000004, "t_written": 9.7832371429999991, "triggers": [{"frame": 31095, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": -1, "onset_estimate": 31000, "z": -1.0857730669639463, "g": 11.348212031650126, "baseline": 0.00034041853828188645, "sigma": 2.9887010336706595e-05, "value": 0.00030796802740621737, "k": 0.58846285330635462, "h": 11.039081691182371}]},
+  {"index": 3, "start": 33936, "end": 34367, "frames": 432, "height": 1024, "width": 3840, "dtype": "uint16", "truncated_start": false, "end_truncated": false, "spectra_start": 30143, "spectra_end": 34367, "columns": 3264, "projections": 4, "bytes_copied": 3397386240, "bytes_written": 3397386240, "t_opened": 9.9926656499999993, "t_closed": 10.031468261000001, "t_copied": 10.12259544, "t_written": 10.736045657, "triggers": [{"frame": 34239, "statistic": "mn_l_fraction", "class": "physics", "rule": "cusum", "direction": 1, "onset_estimate": 33968, "z": 2.29720993982989, "g": 14.441387466045697, "baseline": 0.00030755777806301134, "sigma": 2.9747884363230137e-05, "value": 0.00037589491371113376, "k": 0.49897249830346957, "h": 12.897452393200206}]}
+ ],
+ "tunings": [
+  {"frame": 1023, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.51949300889646866, "h": 12.419510852393213, "mu": 0.00033815525026859478, "sigma": 3.2546660347452991e-05, "frames_per_sample": 8, "delay_frames": 194.39006091682631},
+  {"frame": 5143, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.5947165101453783, "h": 10.928515659174879, "mu": 0.00039115828744486501, "sigma": 3.2886113027974157e-05, "frames_per_sample": 8, "delay_frames": 151.38344722126817},
+  {"frame": 8159, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.58846285330635462, "h": 11.039081691182371, "mu": 0.00034092274985318027, "sigma": 2.8967227747483272e-05, "frames_per_sample": 8, "delay_frames": 154.37386831101287},
+  {"frame": 32135, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.49897249830346957, "h": 12.897452393200206, "mu": 0.000305155529742908, "sigma": 3.0578391672933023e-05, "frames_per_sample": 8, "delay_frames": 209.41264710859156},
+  {"frame": 35279, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.52009119957323913, "h": 12.406097991246952, "mu": 0.00033977709712413532, "sigma": 3.2665145786252441e-05, "frames_per_sample": 8, "delay_frames": 193.97719260874547}
+ ]
+}

@@ -1,0 +1,9 @@
+start_utc=2026-12-06T01:48:38Z
+host=laguar
+gpu=0
+image=stem_daqiri:synthetic-amd64 sha256:eaee99f8b169f402f27084412bfa75c0647d87220743a441ea9493ca48377354
+binary_sha256=71cf58fde84b5f7f18627269cf763c5b1cf7281f060c5c288b1183192dd283e3
+model=/home/jrenner/lookback_rx/model_mn
+captures=/data/lookback_rx/caps_max_dot_norec
+4.0K	/data/lookback_rx/caps_max_dot_norec
+exit 0

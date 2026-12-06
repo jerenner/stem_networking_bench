@@ -68,8 +68,10 @@
 #include "stem_control_server.h"
 #include "stem_fpga_tiles.h"
 #include "stem_kernels.h"
+#include "stem_lookback_tap.h"
 #include "stem_packet.h"
 #include "stem_synthetic_source.h"
+#include "stem_synthetic_spectrum.h"
 #include "stem_tile_payload.h"
 
 namespace {
@@ -204,6 +206,7 @@ struct StemRxConfig {
 
   bool synthetic_source = false;
   stem::SyntheticConfig synthetic;
+  stem::SyntheticSpectrumConfig synthetic_spectrum;  // payload_pattern: spectrum
 
   ProcessorConfig processor;
   WriterConfig writer;
@@ -360,6 +363,72 @@ stem::ThinnedStreamConfig parse_thinned_stream_cfg(const YAML::Node& root) {
   cfg.queue_depth =
       node["queue_depth"].as<uint32_t>(cfg.queue_depth);
   cfg.threshold = parse_threshold_cfg(node["threshold"]);
+  return cfg;
+}
+
+stem::SyntheticSpectrumConfig parse_synthetic_spectrum_cfg(const YAML::Node& node) {
+  stem::SyntheticSpectrumConfig cfg;
+  if (!node) {
+    throw std::runtime_error("synthetic.payload_pattern spectrum needs a synthetic.spectrum block");
+  }
+  cfg.model_dir = node["model_dir"].as<std::string>("");
+  if (cfg.model_dir.empty()) {
+    throw std::runtime_error("synthetic.spectrum.model_dir is required");
+  }
+  cfg.seed = node["seed"].as<uint64_t>(cfg.seed);
+  cfg.dose_scale = node["dose_scale"].as<double>(cfg.dose_scale);
+  if (!std::isfinite(cfg.dose_scale) || cfg.dose_scale < 0) {
+    throw std::runtime_error("synthetic.spectrum.dose_scale must be >= 0");
+  }
+  const auto events = node["events"];
+  for (size_t i = 0; events && i < events.size(); ++i) {
+    const auto e = events[i];
+    stem::SyntheticSpectrumEvent event;
+    event.label = e["label"].as<std::string>("");
+    event.start_frame = e["start_frame"].as<uint64_t>();
+    event.frames = e["frames"].as<uint64_t>();
+    event.every_frames = e["every_frames"].as<uint64_t>(0);
+    event.count = e["count"].as<uint64_t>(event.every_frames ? 0 : 1);
+    event.scene = e["scene"].as<uint32_t>(0);
+    if (e["window_eV"]) {
+      event.has_window = true;
+      event.lo_eV = e["window_eV"][0].as<double>();
+      event.hi_eV = e["window_eV"][1].as<double>();
+    }
+    event.scale = e["scale"].as<double>(1.0);
+    event.ramp_frames = e["ramp_frames"].as<uint64_t>(0);
+    if (event.frames == 0 || (event.every_frames && event.every_frames <= event.frames) ||
+        !std::isfinite(event.scale) || event.scale < 0 ||
+        (event.has_window && !(event.lo_eV < event.hi_eV))) {
+      throw std::runtime_error("synthetic.spectrum event '" + event.label +
+                               "': need frames > 0, every_frames > frames (or 0), scale >= 0, "
+                               "window_eV [lo, hi] with lo < hi");
+    }
+    cfg.events.push_back(event);
+  }
+  return cfg;
+}
+
+stem::LookbackTapConfig parse_lookback_cfg(const YAML::Node& root) {
+  stem::LookbackTapConfig cfg;
+  if (!root["lookback"]) { return cfg; }
+  const auto node = root["lookback"];
+  cfg.enabled = node["enabled"].as<bool>(cfg.enabled);
+  cfg.plan_dir = node["plan_dir"].as<std::string>(cfg.plan_dir);
+  cfg.capture_dir = node["capture_dir"].as<std::string>(cfg.capture_dir);
+  cfg.dump_dir = node["dump_dir"].as<std::string>(cfg.dump_dir);
+  cfg.dump_spectra = node["dump_spectra"].as<bool>(cfg.dump_spectra);
+  cfg.dump_extra = node["dump_extra"].as<bool>(cfg.dump_extra);
+  cfg.engine = node["engine"].as<std::string>(cfg.engine);
+  cfg.report_path = node["report_path"].as<std::string>(cfg.report_path);
+  cfg.ring_buckets = node["ring_buckets"].as<int>(cfg.ring_buckets);
+  cfg.result_ring_buckets = node["result_ring_buckets"].as<int>(cfg.result_ring_buckets);
+  cfg.staging_buckets = node["staging_buckets"].as<int>(cfg.staging_buckets);
+  cfg.max_inflight = node["max_inflight"].as<int>(cfg.max_inflight);
+  cfg.copy_piece_frames = node["copy_piece_frames"].as<int>(cfg.copy_piece_frames);
+  if (cfg.enabled && cfg.plan_dir.empty()) {
+    throw std::runtime_error("lookback.plan_dir is required when lookback.enabled is true");
+  }
   return cfg;
 }
 
@@ -629,8 +698,15 @@ std::vector<StemRxConfig> parse_stem_rx_cfgs(const YAML::Node& root) {
         base.synthetic.layout.pattern = stem::SyntheticPattern::kRamp;
       } else if (pattern == "walking_dot") {
         base.synthetic.layout.pattern = stem::SyntheticPattern::kWalkingDot;
+      } else if (pattern == "spectrum") {
+        base.synthetic.layout.pattern = stem::SyntheticPattern::kSpectrum;
+        base.synthetic_spectrum = parse_synthetic_spectrum_cfg(node["spectrum"]);
+        if (base.synthetic.validate_output) {
+          throw std::runtime_error(
+              "synthetic.validate_output checks fixed patterns; disable it for payload_pattern spectrum");
+        }
       } else {
-        throw std::runtime_error("synthetic.payload_pattern must be ramp or walking_dot");
+        throw std::runtime_error("synthetic.payload_pattern must be ramp, walking_dot or spectrum");
       }
     }
   }
@@ -1221,6 +1297,7 @@ class FramePipeline {
     emit_burst_copy(stem::ProcessingStage::kRaw, original_input, raw_input_type_);
     emit_thinned(stem::ProcessingStage::kRaw, original_input, raw_input_type_,
                  false, false);
+    if (lookback_) { lookback_->submit(original_input, metadata, stream); }
 
     if (burst_reservation &&
         burst_reservation->stage == stem::ProcessingStage::kDarkSubtracted) {
@@ -1345,6 +1422,14 @@ class FramePipeline {
   void drain_auxiliary() {
     burst_writer_.drain();
     thinned_stream_.drain();
+    if (lookback_) { lookback_->finish(); }
+  }
+  // The look-back recorder reads raw uint16 buckets and assumes one producer.
+  void attach_lookback(std::unique_ptr<stem::LookbackTap> tap) {
+    if (raw_input_type_ != stem::SampleType::kUint16) {
+      throw std::runtime_error("lookback needs uint16 raw samples");
+    }
+    lookback_ = std::move(tap);
   }
   stem::BurstWriterStats burst_stats() const { return burst_writer_.stats(); }
   stem::ThinnedStreamStats thinned_stats() const {
@@ -1447,6 +1532,7 @@ class FramePipeline {
   AsyncFrameSink sink_;
   stem::BurstWriter burst_writer_;
   stem::ThinnedStreamPublisher thinned_stream_;
+  std::unique_ptr<stem::LookbackTap> lookback_;
 };
 
 std::string control_json_escape(const std::string& value) {
@@ -1985,6 +2071,7 @@ class FrameAssembler {
   uint64_t sink_errors() const { return pipeline_ ? pipeline_->errors() : 0; }
 
   void synchronize() { STEM_CUDA_TRY(cudaStreamSynchronize(stream_)); }
+  cudaStream_t stream() const { return stream_; }
   uint64_t validation_mismatches() {
     unsigned long long mismatches = 0;
     if (validation_mismatches_) {
@@ -2819,11 +2906,16 @@ void synthetic_worker(const StemRxConfig& cfg, std::shared_ptr<FramePipeline> pi
     STEM_CUDA_TRY(cudaSetDevice(static_cast<int>(synthetic.gpu_device)));
     auto pool = std::make_shared<stem::SyntheticPacketPool>(synthetic.layout);
     FrameAssembler assembler(cfg, pipeline);
+    std::unique_ptr<stem::SyntheticSpectrum> spectrum;
+    if (synthetic.layout.pattern == stem::SyntheticPattern::kSpectrum) {
+      spectrum = std::make_unique<stem::SyntheticSpectrum>(cfg.synthetic_spectrum, synthetic.layout);
+    }
     {
       std::lock_guard<std::mutex> lock(run.mutex);
       std::cout << "synthetic rx=" << cfg.receiver_id << " ready: packet_pool_bytes="
                 << pool->bytes() << " packet_bytes=" << synthetic.layout.packet_bytes()
                 << " packets_per_cycle=" << pool->size() << "\n";
+      if (spectrum) { std::cout << spectrum->describe() << "\n"; }
     }
     const auto start = run.arrive(stop);
     if (stop.load() || g_stop_requested) { return; }
@@ -2867,6 +2959,11 @@ void synthetic_worker(const StemRxConfig& cfg, std::shared_ptr<FramePipeline> pi
       }
 
       const uint64_t previous_frames = result.frames;
+      // Simulated frames are written into the packets on the assembler's stream, so the
+      // header extraction and gather below read them in order.
+      if (spectrum) {
+        spectrum->fill(pool->packets()[offset], offset, n, result.packets, assembler.stream());
+      }
       assembler.process_gpu_packet_batch(pool->packets() + offset, n, pool,
                                           &result.unexpected, &result.frames);
       result.packets += n;
@@ -3411,8 +3508,12 @@ int main(int argc, char** argv) {
     const stem::ThinnedStreamConfig thinned_stream =
         parse_thinned_stream_cfg(root);
     const stem::ControlServerConfig control = parse_control_cfg(root);
+    const stem::LookbackTapConfig lookback = parse_lookback_cfg(root);
     validate_auxiliary_outputs(cfgs.front().processor, cfgs.front().writer,
                                burst_writer, thinned_stream);
+    if (lookback.enabled && cfgs.size() != 1) {
+      throw std::runtime_error("lookback currently supports exactly one receiver");
+    }
     if (burst_writer.enabled || thinned_stream.enabled) {
       for (const auto& cfg : cfgs) {
         if (cfg.frames_per_tensor != cfgs.front().frames_per_tensor) {
@@ -3468,6 +3569,10 @@ int main(int argc, char** argv) {
         stem::decoded_sample_type(cfgs.front().sample_encoding),
         cfgs.front().frame_row_flips());
     if (pipeline->errors() > 0) { return 1; }
+    if (lookback.enabled) {
+      pipeline->attach_lookback(std::make_unique<stem::LookbackTap>(
+          lookback, stem::FRAME_HEIGHT, stem::FRAME_WIDTH, cfgs.front().frames_per_tensor));
+    }
 
     if (source == "network" && daqiri::daqiri_init(argv[1]) != daqiri::Status::SUCCESS) {
       std::cerr << "daqiri_init failed for " << argv[1] << "\n";

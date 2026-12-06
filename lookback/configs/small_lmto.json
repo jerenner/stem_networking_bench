@@ -1,0 +1,151 @@
+{
+  "name": "small_lmto_insitu",
+  "description": "256x3840 DoEELS fast-ROI frames of an LMTO particle with five scripted in-situ events plus nuisances. Illustrative scenario for the look-back trigger prototype, not a measured experiment.",
+  "frames": 4096,
+  "seed": 20261205,
+
+  "geometry": {
+    "height": 256,
+    "width": 3840,
+    "half_rows": 128,
+    "reference_rows_per_half": 8,
+    "blr_row_offset": 2,
+    "blr_rows_per_half": 6,
+    "zlp_width": 768,
+    "zlp_lanes": 4,
+    "zlp_lane_width": 192,
+    "zlp_group_columns": 4,
+    "core_group_columns": 16,
+    "note": "Per half: pattern, meta, 6 BLR rows at the outer edge, then 120 imaging rows toward the centre (the DoEELS spec's fastest 8+120 row case). Rows 0..7 and 248..255 are references; BLR rows are 2..7 and 248..253."
+  },
+
+  "timing": {
+    "frame_period_us": 27.2,
+    "frames_per_bucket": 16,
+    "note": "27.2 us is 128 sensor rows at the measured 4.70 M rows/s (87,003 readout frames/s x 54 core rows). frame_period sets the dose per frame; the receiver frame rate used by the GPU benchmark is a separate parameter."
+  },
+
+  "beam": {
+    "current_pA": 250.0,
+    "current_white_rms_fraction": 0.01,
+    "current_drift_fraction": 0.03,
+    "profile_center_row": 127.5,
+    "profile_sigma_rows": 48.0
+  },
+
+  "spectrometer": {
+    "dispersion_eV_per_column": 0.25773195876288657,
+    "zlp_stitched_column": 52.0,
+    "zlp_sigma_eV": 0.35,
+    "zlp_drift_eV_over_run": 0.05,
+    "stitched_columns": 3264
+  },
+
+  "specimen": {
+    "library": "data/lmto_gosh_200keV.h5",
+    "thickness_over_lambda": 0.30,
+    "library_thickness_over_lambda": 0.30,
+    "fine_grid_eV": [-20.0, 860.0, 0.05],
+    "max_plural_order": 6,
+    "white_lines": {
+      "Mn_L23": {"fraction": 0.45, "L3_eV": 641.5, "L2_eV": 652.5, "gamma_L3_eV": 1.6, "gamma_L2_eV": 2.2, "L3_over_L2": 2.5},
+      "Ti_L23": {"fraction": 0.40, "L3_eV": 458.8, "L2_eV": 464.2, "gamma_L3_eV": 1.0, "gamma_L2_eV": 1.4, "L3_over_L2": 0.8}
+    },
+    "white_line_note": "Phenomenological Lorentzian white lines added to the atomic DFT-GOS edges so that valence-like changes have realistic sharp features. Not a FEFF ELNES calculation."
+  },
+
+  "detector": {
+    "assets": "data/detector_small_256x3840.npz",
+    "gain_adu_per_pair_core": 0.245,
+    "zlp_gain_ratio": 2.8,
+    "global_offset_rms_adu": 0.15,
+    "group_common_mode_rms_adu": 0.75,
+    "group_common_mode_columns": 4,
+    "row_common_mode_rms_adu": 0.37,
+    "adc_max": 4095,
+    "pattern_levels_adu": [1650.0, 1770.0],
+    "meta_levels_adu": [1950.0, 2100.0],
+    "xray_rate_per_frame": 0.25,
+    "xray_pairs_range": [20000.0, 400000.0],
+    "xray_sigma_px_range": [0.6, 1.5]
+  },
+
+  "events": [
+    {"id": "E1", "type": "thickness_step", "onset_frame": 640, "ramp_frames": 8,
+     "thickness_over_lambda": 0.34, "class": "physics",
+     "story": "Particle drifts or thickens under the beam: t/lambda 0.30 -> 0.34."},
+    {"id": "E2", "type": "transient", "onset_frame": 1152, "duration_frames": 4,
+     "thickness_over_lambda": 0.18, "class": "physics",
+     "story": "A void or bubble crosses the probe for 4 frames (~0.1 ms of sensor time)."},
+    {"id": "E3", "type": "edge_scale", "onset_frame": 1664, "edge": "O_K", "scale": 0.75,
+     "class": "physics", "story": "Oxygen loss: O K edge intensity drops by 25%."},
+    {"id": "E4", "type": "energy_jump", "onset_frame": 2304, "delta_eV": 0.40,
+     "class": "instrument", "story": "High-voltage or spectrometer glitch: whole spectrum shifts by +0.4 eV."},
+    {"id": "E5", "type": "white_line_change", "onset_frame": 2944, "edge": "Mn_L23",
+     "L3_eV": 640.0, "L2_eV": 651.0, "L3_over_L2": 4.0, "class": "physics",
+     "story": "Mn reduction (Mn3+ -> Mn2+-like): L3 moves -1.5 eV and L3/L2 rises 2.5 -> 4.0."}
+  ],
+
+  "trigger": {
+    "reduction": {
+      "core_threshold_adu": 25.0,
+      "core_cap_electrons": 3.0,
+      "xray_sum3x3_threshold_adu": 3500.0,
+      "xray_veto_radius": 4,
+      "electron_scale_note": "ADU per electron for the core (thresholded, capped) and ZLP (analog) sums are calibrated from a truth-tagged simulation by plan.py.",
+      "xray_note": "Core-loss pixels only. A pixel whose 3x3 sum of (raw - dark) exceeds the threshold is an X-ray (the largest single 200 keV electron in the Geant4 library deposits ~1,910 ADU in 3x3; simulated X-rays deposit 2,300-18,600 in 3x3 after saturation; pile-up of several electrons in the dense 36-60 eV columns reaches ~2,600, so the threshold sits above both and misses only the weakest ~6% of X-rays, whose capped sum is below ~55 electrons). Pixels within the veto radius of any such pixel are dropped and the column sum is divided by (1 - dropped fraction of the beam's row profile)."
+    },
+    "projections": [
+      {"name": "total",   "window_eV": [-10.0, 830.0]},
+      {"name": "zlp",     "window_eV": [-1.5, 1.5], "align": false},
+      {"name": "zlp_E",   "window_eV": [-1.5, 1.5], "weight": "energy", "align": false},
+      {"name": "zlp_al",  "window_eV": [-1.5, 1.5]},
+      {"name": "lowloss", "window_eV": [4.0, 30.0]},
+      {"name": "li_k",    "window_eV": [55.0, 75.0]},
+      {"name": "ti_l",    "window_eV": [455.0, 470.0]},
+      {"name": "o_k",     "window_eV": [535.0, 575.0]},
+      {"name": "mn_l",    "window_eV": [636.0, 660.0]},
+      {"name": "mn_l3",   "window_eV": [636.0, 646.0]},
+      {"name": "mn_l3_E", "window_eV": [636.0, 646.0], "weight": "energy"}
+    ],
+    "alignment": {
+      "num": "zlp_E",
+      "den": "zlp",
+      "note": "Per frame, the ZLP centroid zlp_E/zlp (fixed window) gives the energy offset; every projection with align=true moves its window by that offset, so energy drift or jumps do not leak into the physics statistics (zlp_fraction uses the aligned zlp_al window for this reason). Energy-weighted aligned windows measure energy relative to the ZLP."
+    },
+    "statistics": [
+      {"name": "zlp_fraction",     "num": "zlp_al",  "den": "total", "class": "physics"},
+      {"name": "lowloss_fraction", "num": "lowloss", "den": "total", "class": "physics"},
+      {"name": "zlp_centroid_eV",  "num": "zlp_E",   "den": "zlp",   "class": "instrument",
+       "cusum": false, "ewma_frames": 16,
+       "note": "Fast rule only: slow drift is tracked (and corrected by alignment), abrupt jumps trigger."},
+      {"name": "li_k_fraction",    "num": "li_k",    "den": "total", "class": "physics", "frames_per_sample": 8},
+      {"name": "ti_l_fraction",    "num": "ti_l",    "den": "total", "class": "physics", "frames_per_sample": 8},
+      {"name": "o_k_fraction",     "num": "o_k",     "den": "total", "class": "physics", "frames_per_sample": 8},
+      {"name": "mn_l_fraction",    "num": "mn_l",    "den": "total", "class": "physics", "frames_per_sample": 8},
+      {"name": "mn_l3_centroid_eV","num": "mn_l3_E", "den": "mn_l3", "class": "physics", "frames_per_sample": 8}
+    ],
+    "cusum": {
+      "warmup_frames": 256,
+      "relearn_frames": 256,
+      "settle_frames": 16,
+      "ewma_frames": 2048,
+      "baseline_freeze_fraction": 0.33,
+      "update_gate_z": 5.0,
+      "k": 0.25,
+      "h": 22.0,
+      "z_clip": 8.0,
+      "fast_z": 10.0,
+      "fast_consecutive": 2,
+      "min_denominator": 1.0,
+      "note": "Edge statistics sum numerator and denominator over frames_per_sample frames before forming the ratio (about 8x7.6 counts for the Mn L3 centroid instead of 7.6), which makes them close to Gaussian. Warm-up, relearn, settle and EWMA lengths are in frames and converted to samples per statistic. The baseline is not updated while a CUSUM is above freeze*h or when |z| > update_gate_z."
+    },
+    "capture": {
+      "pre_frames": 384,
+      "post_frames": 128,
+      "onset_margin_frames": 32,
+      "spectra_pre_frames": 4096,
+      "note": "A capture keeps raw frames [trigger - pre, trigger + post], reaching further back to the CUSUM onset estimate minus a margin when the ring still holds it. Spectra are kept for a much longer look-back."
+    }
+  }
+}

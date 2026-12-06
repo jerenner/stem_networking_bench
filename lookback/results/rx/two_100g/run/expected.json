@@ -1,0 +1,75 @@
+{
+ "electrons_per_frame": 42442.261706333185,
+ "scenes": [
+  "baseline",
+  "thicker",
+  "mn_reduced"
+ ],
+ "window_counts_per_frame": {
+  "total": [
+   42442.21422120342,
+   42442.19125303561,
+   42442.21570806138
+  ],
+  "zlp": [
+   30301.617655718903,
+   28967.52577856719,
+   30301.617655718903
+  ],
+  "zlp_E": [
+   30301.617655718903,
+   28967.52577856719,
+   30301.617655718903
+  ],
+  "mn_l": [
+   14.453802941329904,
+   16.199374084985138,
+   14.660715578952487
+  ],
+  "o_k": [
+   21.217822923979753,
+   23.864580716116684,
+   21.217822923970328
+  ]
+ },
+ "statistics": [
+  {
+   "statistic": "mn_l_fraction",
+   "window_eV": [
+    636.0,
+    660.0
+   ],
+   "frames_per_sample": 8,
+   "counts_per_sample": 115.63042353063923,
+   "value": 0.0003405525184430417,
+   "sigma_per_sample": 3.167539034848865e-05,
+   "relative_sigma_per_sample": 0.09301176362842387,
+   "change": 0.1,
+   "k": 0.5375664114890548,
+   "h": 12.671076579168973,
+   "delay_frames_at_change": 192.07984708710796,
+   "delay_frames_at_2x_change": 67.10259211622213,
+   "delay_frames_at_half_change": 1531.7175060622924,
+   "false_alarm_frames": 10000000.0
+  },
+  {
+   "statistic": "o_k_fraction",
+   "window_eV": [
+    532.0,
+    575.0
+   ],
+   "frames_per_sample": 8,
+   "counts_per_sample": 169.74258339183802,
+   "value": 0.0004999226198094934,
+   "sigma_per_sample": 3.83809670834958e-05,
+   "relative_sigma_per_sample": 0.07677381571196301,
+   "change": 0.1,
+   "k": 0.651263709330119,
+   "h": 10.550005356465734,
+   "delay_frames_at_change": 134.486441955936,
+   "delay_frames_at_2x_change": 46.92453547668037,
+   "delay_frames_at_half_change": 1098.1182521018702,
+   "false_alarm_frames": 10000000.0
+  }
+ ]
+}

@@ -1,0 +1,68 @@
+{
+ "description": "Measured LMTO bursts (0.140 eV per column, provisional). Named windows on the low-loss region and a scan of the rest.",
+ "false_alarm_frames": 10000000.0,
+ "cusum": {
+  "warmup_frames": 8192,
+  "relearn_frames": 8192,
+  "ewma_frames": 16384
+ },
+ "capture": {
+  "holdoff_frames": 4096
+ },
+ "watch": [
+  {
+   "name": "lowloss",
+   "kind": "fraction",
+   "window_eV": [
+    8,
+    60
+   ],
+   "change": 0.1,
+   "frames_per_sample": 16
+  },
+  {
+   "name": "thickness",
+   "kind": "ratio",
+   "window_eV": [
+    8,
+    60
+   ],
+   "over": "zlp",
+   "change": 0.1,
+   "frames_per_sample": 16
+  },
+  {
+   "name": "loss_60_150",
+   "kind": "fraction",
+   "window_eV": [
+    60,
+    150
+   ],
+   "change": 0.15,
+   "frames_per_sample": 64
+  },
+  {
+   "name": "tail",
+   "kind": "fraction",
+   "window_eV": [
+    150,
+    430
+   ],
+   "change": 0.15,
+   "frames_per_sample": 64
+  }
+ ],
+ "scan": [
+  {
+   "name": "loss",
+   "range_eV": [
+    60,
+    430
+   ],
+   "width_eV": 20,
+   "step_eV": 10,
+   "change": 0.25,
+   "frames_per_sample": 128
+  }
+ ]
+}

@@ -1,0 +1,59 @@
+{
+ "frames": 2000000,
+ "seed": 11,
+ "false_alarm_frames": 100000.0,
+ "statistics": [
+  {
+   "name": "mn_l",
+   "role": "triggers",
+   "expected": 3.3333333333333335,
+   "up": 2,
+   "down": 1
+  },
+  {
+   "name": "mn_jump",
+   "role": "triggers",
+   "expected": 3.3333333333333335,
+   "up": 3,
+   "down": 1
+  },
+  {
+   "name": "mn_l3_pos",
+   "role": "triggers",
+   "expected": 3.3333333333333335,
+   "up": 5,
+   "down": 1
+  },
+  {
+   "name": "mn_wl",
+   "role": "coincidence member only",
+   "expected": 3.3333333333333335,
+   "up": 5,
+   "down": 2
+  },
+  {
+   "name": "mn_reduced",
+   "role": "triggers",
+   "expected": 3.3333333333333335,
+   "up": 0,
+   "down": 4
+  },
+  {
+   "name": "thickness",
+   "role": "veto only",
+   "expected": 3.3333333333333335,
+   "up": 1,
+   "down": 1
+  },
+  {
+   "name": "scan (99 bins)",
+   "role": "triggers",
+   "expected": 20.0,
+   "up": 14,
+   "down": 3
+  }
+ ],
+ "triggers": 34,
+ "captures": 33,
+ "tunings": 148
+}

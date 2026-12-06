@@ -1,0 +1,37 @@
+{
+ "plan_dir": "/model/plan",
+ "capture_dir": "",
+ "ring_buckets": 64,
+ "max_inflight": 8,
+ "staging_buckets": 40,
+ "frames_per_bucket": 16,
+ "frame_bytes": 7864320,
+ "device_bytes": 8069280384,
+ "pinned_bytes": 5140480000,
+ "buckets": 25723,
+ "frames": 411568,
+ "first_frame": 0,
+ "gaps": 0,
+ "elapsed_s": 120.0039162,
+ "triggers": 0,
+ "captures": 0,
+ "capture_frames": 0,
+ "capture_bytes_copied": 0,
+ "capture_bytes_written": 0,
+ "staging_waits": 0,
+ "staging_wait_s": 0,
+ "hot_overflows": 0,
+ "handoff_to_decision_ms": {"n": 25723, "mean": 5.84129, "p50": 5.83901, "p90": 5.86533, "p99": 5.88591, "max": 5.96207},
+ "decision_latency_ms": {"n": 25723, "mean": 4.1349, "p50": 4.13221, "p90": 4.15879, "p99": 4.17826, "max": 4.25205},
+ "bucket_gpu_ms": {"n": 25723, "mean": 4.1341, "p50": 4.13146, "p90": 4.15802, "p99": 4.17734, "max": 4.20819},
+ "bucket_host_ms": {"n": 25723, "mean": 0.000795075, "p50": 0.00053, "p90": 0.00157, "p99": 0.00366, "max": 0.120085},
+ "ring_copy_ms": {"n": 25723, "mean": 0.630105, "p50": 0.630432, "p90": 0.6328, "p99": 0.63488, "max": 0.638976},
+ "producer_wait_ms": {"n": 25723, "mean": 2.9288e-05, "p50": 3e-05, "p90": 3e-05, "p99": 5e-05, "max": 0.00135},
+ "trigger_list": [
+ ],
+ "capture_list": [
+ ],
+ "tunings": [
+  {"frame": 1023, "statistic": "mn_l_fraction", "change": 0.10000000000000001, "k": 0.55087879630405001, "h": 11.751975492900542, "mu": 0.00033785266510631473, "sigma": 3.066488194617692e-05, "frames_per_sample": 8, "delay_frames": 174.41710229153358}
+ ]
+}

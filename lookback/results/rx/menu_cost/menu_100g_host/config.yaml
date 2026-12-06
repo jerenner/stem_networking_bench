@@ -1,0 +1,45 @@
+# configs/rx/rx_menu_100g.yaml /home/jrenner/lookback_rx/cfg/menu_100g_host.yaml lookback.engine=host lookback.capture_dir="" lookback.dump_extra=false
+source: synthetic
+num_receivers: 1
+synthetic:
+  mode: packet
+  gpu_device: 0
+  rate_mode: limited
+  target_gbps_per_receiver: 100.0
+  duration_seconds: 30.0
+  packets_per_burst: 16384
+  payload_pattern: spectrum
+  validate_output: false
+  report_interval_seconds: 5.0
+  spectrum:
+    model_dir: /model/model
+    seed: 1
+    events:
+    - label: mn_up_15pct
+      start_frame: 4000
+      frames: 3000
+      window_eV: [636.0, 660.0]
+      scale: 1.15
+    - label: o_down_25pct
+      start_frame: 10000
+      frames: 3000
+      window_eV: [532.0, 575.0]
+      scale: 0.75
+    - {label: mn_reduced, start_frame: 16000, frames: 3000, scene: 2}
+    - {label: thicker, start_frame: 22000, frames: 5000, scene: 1}
+    - label: mn_ramp_12pct
+      start_frame: 31000
+      frames: 12000
+      window_eV: [636.0, 660.0]
+      scale: 1.12
+      ramp_frames: 8000
+stem_rx: {frames_per_tensor: 16, expected_source_mask: 255, header_size: 42, payload_size: 8192, gpu_header_extract: true,
+  tile_duplicate_prefix_to_simulate_payload: false, batch_close_slack_packets: 512}
+processor: {noop: true}
+writer: {noop: true}
+burst_writer: {enabled: false}
+thinned_stream: {enabled: false}
+control: {enabled: false}
+lookback: {enabled: true, plan_dir: /model/plan, capture_dir: '', dump_dir: /out/dump, dump_spectra: false, dump_extra: false,
+  engine: host, report_path: /out/lookback_report.json, ring_buckets: 64, result_ring_buckets: 512, staging_buckets: 40, max_inflight: 8,
+  copy_piece_frames: 1}

@@ -1,0 +1,108 @@
+{
+ "frames_compared": 2560,
+ "spectra_values": 8355840,
+ "spectra_mismatches": 0,
+ "spectra_max_abs_diff": 0.0,
+ "proj_max_rel_diff": {
+  "total": 4.550977392819228e-16,
+  "zlp": 1.8335128656775031e-16,
+  "zlp_E": 1.5850337841579242e-13,
+  "lowloss": 6.80603485914336e-16,
+  "thickness": 6.80603485914336e-16
+ },
+ "delta_max_abs_diff_eV": 3.3306690738754696e-16,
+ "hot_pixels_ref": 4970,
+ "hot_pixels_gpu": 4970,
+ "hot_per_frame_identical": true,
+ "triggers_ref": 3,
+ "triggers_gpu": 3,
+ "triggers_identical": true,
+ "python_engine_on_gpu_projections_identical": true,
+ "trigger_value_max_abs_diff": 0.0,
+ "capture_windows_identical": true,
+ "captures": [
+  {
+   "index": 0,
+   "start": 1295,
+   "end": 1679,
+   "frames": 385,
+   "raw_frames_identical": true,
+   "raw_frames_mismatched": 0,
+   "spectra_frames": 1680,
+   "spectra_range": [
+    0,
+    1679
+   ],
+   "spectra_identical_to_reference": true
+  }
+ ],
+ "segments": [
+  {
+   "group": "quiet",
+   "captures": [
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "start": 0,
+   "frames": 1536
+  },
+  {
+   "group": "switch",
+   "captures": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "start": 1536,
+   "frames": 512
+  },
+  {
+   "group": "quiet",
+   "captures": [
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "start": 2048,
+   "frames": 512
+  }
+ ],
+ "triggers": [
+  {
+   "frame": 1551,
+   "statistic": "zlp_pos",
+   "rule": "cusum",
+   "direction": -1,
+   "onset_estimate": 1536
+  },
+  {
+   "frame": 1599,
+   "statistic": "thickness",
+   "rule": "cusum",
+   "direction": 1,
+   "onset_estimate": 1536
+  },
+  {
+   "frame": 1679,
+   "statistic": "lowloss",
+   "rule": "cusum",
+   "direction": 1,
+   "onset_estimate": 1632
+  }
+ ],
+ "capture_windows": [
+  [
+   1295,
+   1679
+  ]
+ ],
+ "electrons_per_frame": 186.40283203125
+}

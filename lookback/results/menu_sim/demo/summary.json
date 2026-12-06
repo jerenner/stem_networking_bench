@@ -1,0 +1,745 @@
+{
+ "frames": 47072,
+ "receiver": {},
+ "replay": {
+  "fires": 123,
+  "triggers": 54,
+  "tunings": 227,
+  "differences": 0
+ },
+ "cost": null,
+ "table": [
+  {
+   "label": "mn_up_15pct",
+   "edge": "start",
+   "frame": 4000,
+   "change": "636-660 eV x 1.15",
+   "signals": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 103,
+     "disposition": "trigger",
+     "onset_error_frames": -8
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 159,
+     "disposition": "trigger",
+     "onset_error_frames": -8
+    }
+   ],
+   "scan": {
+    "bins": 5,
+    "first_delay_frames": 207,
+    "range_eV": [
+     636.0,
+     660.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "delay_frames": 103
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "delay_frames": 159
+    },
+    {
+     "statistic": "core_652",
+     "rule": "cusum",
+     "delay_frames": 207
+    },
+    {
+     "statistic": "core_648",
+     "rule": "cusum",
+     "delay_frames": 223
+    },
+    {
+     "statistic": "core_640",
+     "rule": "cusum",
+     "delay_frames": 287
+    },
+    {
+     "statistic": "core_636",
+     "rule": "cusum",
+     "delay_frames": 415
+    },
+    {
+     "statistic": "core_644",
+     "rule": "cusum",
+     "delay_frames": 479
+    }
+   ],
+   "capture": {
+    "index": 0,
+    "frames": 385,
+    "frames_before_change": 153
+   }
+  },
+  {
+   "label": "mn_up_15pct",
+   "edge": "end",
+   "frame": 7000,
+   "change": "636-660 eV x 1.15",
+   "signals": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 63,
+     "disposition": "trigger",
+     "onset_error_frames": -16
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 263,
+     "disposition": "trigger",
+     "onset_error_frames": -16
+    }
+   ],
+   "scan": {
+    "bins": 5,
+    "first_delay_frames": 215,
+    "range_eV": [
+     636.0,
+     660.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     -1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "delay_frames": 63
+    },
+    {
+     "statistic": "core_640",
+     "rule": "cusum",
+     "delay_frames": 215
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "delay_frames": 263
+    },
+    {
+     "statistic": "core_636",
+     "rule": "cusum",
+     "delay_frames": 311
+    },
+    {
+     "statistic": "core_648",
+     "rule": "cusum",
+     "delay_frames": 327
+    },
+    {
+     "statistic": "core_652",
+     "rule": "cusum",
+     "delay_frames": 455
+    },
+    {
+     "statistic": "core_644",
+     "rule": "cusum",
+     "delay_frames": 919
+    }
+   ],
+   "capture": {
+    "index": 1,
+    "frames": 385,
+    "frames_before_change": 193
+   }
+  },
+  {
+   "label": "o_down_25pct",
+   "edge": "start",
+   "frame": 10000,
+   "change": "532-575 eV x 0.75",
+   "signals": [],
+   "scan": {
+    "bins": 11,
+    "first_delay_frames": 79,
+    "range_eV": [
+     528.0,
+     576.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     -1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "core_544",
+     "rule": "cusum",
+     "delay_frames": 79
+    },
+    {
+     "statistic": "core_540",
+     "rule": "cusum",
+     "delay_frames": 95
+    },
+    {
+     "statistic": "core_536",
+     "rule": "cusum",
+     "delay_frames": 111
+    },
+    {
+     "statistic": "core_552",
+     "rule": "cusum",
+     "delay_frames": 111
+    },
+    {
+     "statistic": "core_564",
+     "rule": "cusum",
+     "delay_frames": 111
+    },
+    {
+     "statistic": "core_548",
+     "rule": "cusum",
+     "delay_frames": 127
+    },
+    {
+     "statistic": "core_556",
+     "rule": "cusum",
+     "delay_frames": 127
+    },
+    {
+     "statistic": "core_560",
+     "rule": "cusum",
+     "delay_frames": 127
+    },
+    {
+     "statistic": "core_532",
+     "rule": "cusum",
+     "delay_frames": 143
+    },
+    {
+     "statistic": "core_568",
+     "rule": "cusum",
+     "delay_frames": 191
+    },
+    {
+     "statistic": "core_528",
+     "rule": "cusum",
+     "delay_frames": 351
+    }
+   ],
+   "capture": {
+    "index": 2,
+    "frames": 385,
+    "frames_before_change": 177
+   }
+  },
+  {
+   "label": "o_down_25pct",
+   "edge": "end",
+   "frame": 13000,
+   "change": "532-575 eV x 0.75",
+   "signals": [],
+   "scan": {
+    "bins": 11,
+    "first_delay_frames": 135,
+    "range_eV": [
+     528.0,
+     576.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "core_536",
+     "rule": "cusum",
+     "delay_frames": 135
+    },
+    {
+     "statistic": "core_532",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_540",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_556",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_560",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_564",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_544",
+     "rule": "cusum",
+     "delay_frames": 183
+    },
+    {
+     "statistic": "core_552",
+     "rule": "cusum",
+     "delay_frames": 215
+    },
+    {
+     "statistic": "core_568",
+     "rule": "cusum",
+     "delay_frames": 231
+    },
+    {
+     "statistic": "core_548",
+     "rule": "cusum",
+     "delay_frames": 263
+    },
+    {
+     "statistic": "core_528",
+     "rule": "cusum",
+     "delay_frames": 695
+    }
+   ],
+   "capture": {
+    "index": 3,
+    "frames": 385,
+    "frames_before_change": 121
+   }
+  },
+  {
+   "label": "mn_reduced",
+   "edge": "start",
+   "frame": 16000,
+   "change": "scene mn_reduced",
+   "signals": [
+    {
+     "statistic": "mn_reduced",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 15,
+     "disposition": "trigger",
+     "onset_error_frames": -8
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 55,
+     "disposition": "trigger",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "level",
+     "direction": -1,
+     "delay_frames": 191,
+     "disposition": "trigger",
+     "onset_error_frames": -64
+    },
+    {
+     "statistic": "mn_wl",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 679,
+     "disposition": "trigger",
+     "onset_error_frames": -32
+    }
+   ],
+   "scan": {
+    "bins": 4,
+    "first_delay_frames": 95,
+    "range_eV": [
+     632.0,
+     660.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     -1,
+     1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "mn_reduced",
+     "rule": "cusum",
+     "delay_frames": 15
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "cusum",
+     "delay_frames": 55
+    },
+    {
+     "statistic": "core_632",
+     "rule": "cusum",
+     "delay_frames": 95
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "level",
+     "delay_frames": 191
+    },
+    {
+     "statistic": "core_640",
+     "rule": "cusum",
+     "delay_frames": 207
+    },
+    {
+     "statistic": "core_652",
+     "rule": "cusum",
+     "delay_frames": 319
+    },
+    {
+     "statistic": "periodic",
+     "rule": "periodic",
+     "delay_frames": 384
+    },
+    {
+     "statistic": "core_636",
+     "rule": "cusum",
+     "delay_frames": 623
+    },
+    {
+     "statistic": "mn_valence",
+     "rule": "coincidence",
+     "delay_frames": 679
+    }
+   ],
+   "capture": {
+    "index": 4,
+    "frames": 385,
+    "frames_before_change": 241
+   }
+  },
+  {
+   "label": "mn_reduced",
+   "edge": "end",
+   "frame": 19000,
+   "change": "scene mn_reduced",
+   "signals": [
+    {
+     "statistic": "mn_reduced",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 15,
+     "disposition": "trigger",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 87,
+     "disposition": "trigger",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_wl",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 735,
+     "disposition": "quiet",
+     "onset_error_frames": 248
+    }
+   ],
+   "scan": {
+    "bins": 3,
+    "first_delay_frames": 167,
+    "range_eV": [
+     632.0,
+     660.0
+    ],
+    "dispositions": [
+     "trigger"
+    ],
+    "directions": [
+     -1,
+     1
+    ]
+   },
+   "triggers": [
+    {
+     "statistic": "mn_reduced",
+     "rule": "cusum",
+     "delay_frames": 15
+    },
+    {
+     "statistic": "mn_l3_pos",
+     "rule": "cusum",
+     "delay_frames": 87
+    },
+    {
+     "statistic": "core_632",
+     "rule": "cusum",
+     "delay_frames": 167
+    },
+    {
+     "statistic": "core_640",
+     "rule": "cusum",
+     "delay_frames": 247
+    },
+    {
+     "statistic": "core_652",
+     "rule": "cusum",
+     "delay_frames": 487
+    }
+   ],
+   "capture": {
+    "index": 6,
+    "frames": 385,
+    "frames_before_change": 241
+   }
+  },
+  {
+   "label": "thicker",
+   "edge": "start",
+   "frame": 22000,
+   "change": "scene thicker",
+   "signals": [
+    {
+     "statistic": "thickness",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 0,
+     "disposition": "veto",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "direction": 1,
+     "delay_frames": 183,
+     "disposition": "vetoed",
+     "onset_error_frames": 16
+    }
+   ],
+   "scan": {
+    "bins": 51,
+    "first_delay_frames": 191,
+    "range_eV": [
+     412.0,
+     800.0
+    ],
+    "dispositions": [
+     "vetoed"
+    ],
+    "directions": [
+     1
+    ]
+   },
+   "triggers": [],
+   "capture": null
+  },
+  {
+   "label": "thicker",
+   "edge": "end",
+   "frame": 27000,
+   "change": "scene thicker",
+   "signals": [
+    {
+     "statistic": "thickness",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 0,
+     "disposition": "veto",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 207,
+     "disposition": "vetoed",
+     "onset_error_frames": -48
+    }
+   ],
+   "scan": {
+    "bins": 15,
+    "first_delay_frames": 135,
+    "range_eV": [
+     472.0,
+     800.0
+    ],
+    "dispositions": [
+     "vetoed"
+    ],
+    "directions": [
+     -1
+    ]
+   },
+   "triggers": [],
+   "capture": null
+  },
+  {
+   "label": "mn_ramp_12pct",
+   "edge": "start",
+   "frame": 31000,
+   "change": "636-660 eV x 1.12, ramp over 8000 frames",
+   "signals": [
+    {
+     "statistic": "mn_l",
+     "rule": "drift",
+     "direction": 1,
+     "delay_frames": 5471,
+     "disposition": "trigger",
+     "onset_error_frames": 4960
+    }
+   ],
+   "scan": null,
+   "triggers": [
+    {
+     "statistic": "periodic",
+     "rule": "periodic",
+     "delay_frames": 1768
+    },
+    {
+     "statistic": "mn_l",
+     "rule": "drift",
+     "delay_frames": 5471
+    }
+   ],
+   "capture": null
+  },
+  {
+   "label": "mn_ramp_12pct",
+   "edge": "end",
+   "frame": 43000,
+   "change": "636-660 eV x 1.12, ramp over 8000 frames",
+   "signals": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 207,
+     "disposition": "trigger",
+     "onset_error_frames": 0
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "direction": -1,
+     "delay_frames": 567,
+     "disposition": "trigger",
+     "onset_error_frames": -16
+    }
+   ],
+   "scan": null,
+   "triggers": [
+    {
+     "statistic": "mn_l",
+     "rule": "cusum",
+     "delay_frames": 207
+    },
+    {
+     "statistic": "mn_jump",
+     "rule": "cusum",
+     "delay_frames": 567
+    }
+   ],
+   "capture": {
+    "index": 9,
+    "frames": 385,
+    "frames_before_change": 49
+   }
+  }
+ ],
+ "unattributed_fires": [],
+ "unattributed_triggers": [],
+ "periodic_triggers": 2,
+ "held_triggers": 44,
+ "captures": [
+  {
+   "index": 0,
+   "start": 3847,
+   "end": 4231,
+   "triggers": 1
+  },
+  {
+   "index": 1,
+   "start": 6807,
+   "end": 7191,
+   "triggers": 1
+  },
+  {
+   "index": 2,
+   "start": 9823,
+   "end": 10207,
+   "triggers": 1
+  },
+  {
+   "index": 3,
+   "start": 12879,
+   "end": 13263,
+   "triggers": 1
+  },
+  {
+   "index": 4,
+   "start": 15759,
+   "end": 16143,
+   "triggers": 1
+  },
+  {
+   "index": 5,
+   "start": 16384,
+   "end": 16399,
+   "triggers": 1
+  },
+  {
+   "index": 6,
+   "start": 18759,
+   "end": 19143,
+   "triggers": 1
+  },
+  {
+   "index": 7,
+   "start": 32768,
+   "end": 32783,
+   "triggers": 1
+  },
+  {
+   "index": 8,
+   "start": 35928,
+   "end": 36599,
+   "triggers": 1
+  },
+  {
+   "index": 9,
+   "start": 42951,
+   "end": 43335,
+   "triggers": 1
+  }
+ ],
+ "statistics": 105,
+ "scan_bins": 99
+}

@@ -1,0 +1,72 @@
+{
+ "description": "Measured Chip A bursts (0.777 eV per column if silicon, provisional). Plasmon/zero-loss ratio, the edge near 100 eV, and a scan of the far tail.",
+ "false_alarm_frames": 10000000.0,
+ "cusum": {
+  "warmup_frames": 8192,
+  "relearn_frames": 8192,
+  "ewma_frames": 16384
+ },
+ "capture": {
+  "holdoff_frames": 4096
+ },
+ "watch": [
+  {
+   "name": "thickness",
+   "kind": "ratio",
+   "window_eV": [
+    8,
+    60
+   ],
+   "over": "zlp",
+   "change": 0.1,
+   "frames_per_sample": 16
+  },
+  {
+   "name": "edge",
+   "kind": "fraction",
+   "window_eV": [
+    100,
+    160
+   ],
+   "change": 0.1,
+   "frames_per_sample": 32
+  },
+  {
+   "name": "edge_jump",
+   "kind": "ratio",
+   "window_eV": [
+    100,
+    160
+   ],
+   "over_eV": [
+    70,
+    95
+   ],
+   "change": 0.15,
+   "frames_per_sample": 64
+  },
+  {
+   "name": "tail",
+   "kind": "fraction",
+   "window_eV": [
+    400,
+    2400
+   ],
+   "change": 0.15,
+   "frames_per_sample": 64
+  }
+ ],
+ "scan": [
+  {
+   "name": "loss",
+   "range_eV": [
+    200,
+    2400
+   ],
+   "width_eV": 100,
+   "step_eV": 50,
+   "change": 0.25,
+   "frames_per_sample": 128
+  }
+ ]
+}

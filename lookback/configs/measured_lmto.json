@@ -1,0 +1,207 @@
+{
+ "geometry": {
+  "height": 1024,
+  "width": 3840,
+  "half_rows": 512,
+  "reference_rows_per_half": 32,
+  "blr_row_offset": 2,
+  "blr_rows_per_half": 30,
+  "zlp_width": 768,
+  "zlp_lanes": 4,
+  "zlp_lane_width": 192,
+  "zlp_group_columns": 4,
+  "core_group_columns": 16,
+  "note": "cpp_daqiri row layout v2, as stored in the raw bursts: per half, rows 0-1 pattern and meta, 2-31 BLR, 32-511 imaging. Only the top half (receiver rx0) holds data; the bottom half is zero."
+ },
+ "timing": {
+  "frame_period_us": 109.227,
+  "frames_per_bucket": 16
+ },
+ "detector": {
+  "gain_core_adu": 100.0,
+  "gain_zlp_adu": 35.0,
+  "note": "Nominal values: gain_core_adu only sets the per-pixel cap (core_cap_electrons x gain). measured_prep.py calibrates the ADU-per-electron scales on the data."
+ },
+ "scenes": [
+  {
+   "name": "baseline"
+  }
+ ],
+ "name": "measured_lmto",
+ "description": "Measured LMTO bursts (captures 1-10 beam, 0 dark, 2026-11-11, receiver rx0, top detector half). Energy scale provisional: 0.140 eV per column. In captures 1-4 the zero-loss peak sits at the edge of the ZLP lane; in 5-10 it is clear of it, near column 200.",
+ "spectrometer": {
+  "dispersion_eV_per_column": 0.1402832484218739,
+  "zlp_stitched_column": 200.5,
+  "stitched_columns": 3264
+ },
+ "measured": {
+  "raw_dir": "../doeels/lmto/raw_unzipped",
+  "rawlib_dir": "../doeels/chip_a_raw_20261112",
+  "dark_capture": 0,
+  "beam_captures": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10
+  ],
+  "row_classes": 20,
+  "seed": 20261111,
+  "count_threshold_adu": 22.0,
+  "quiet_captures": [
+   5,
+   6,
+   7,
+   8,
+   9,
+   10
+  ],
+  "switch_captures": [
+   1,
+   2,
+   3,
+   4
+  ],
+  "adu_per_electron_zlp_analog": 59.8,
+  "inject_events": [
+   {
+    "label": "lowloss_up",
+    "start_frame": 20000,
+    "frames": 20000,
+    "every_frames": 160000,
+    "count": 8,
+    "window_eV": [
+     8,
+     60
+    ],
+    "scale": 1.15
+   },
+   {
+    "label": "lowloss_down",
+    "start_frame": 60000,
+    "frames": 20000,
+    "every_frames": 160000,
+    "count": 8,
+    "window_eV": [
+     8,
+     60
+    ],
+    "scale": 0.85
+   },
+   {
+    "label": "loss_250_300_up",
+    "start_frame": 100000,
+    "frames": 20000,
+    "every_frames": 160000,
+    "count": 8,
+    "window_eV": [
+     250,
+     300
+    ],
+    "scale": 1.25
+   },
+   {
+    "label": "loss_100_140_down",
+    "start_frame": 140000,
+    "frames": 20000,
+    "every_frames": 160000,
+    "count": 8,
+    "window_eV": [
+     100,
+     140
+    ],
+    "scale": 0.75
+   }
+  ],
+  "inject_frames": 1300000,
+  "attribute_frames": 15000,
+  "switch_frames": 420000,
+  "switch_period_frames": 20000
+ },
+ "trigger": {
+  "watch": [],
+  "reduction": {
+   "core_threshold_adu": 25.0,
+   "core_cap_electrons": 3.5,
+   "xray_sum3x3_threshold_adu": 1000.0,
+   "xray_veto_radius": 4,
+   "note": "25 ADU is 6.4 sigma of the core read noise (3.9 ADU); one electron leaves about 100 ADU in 3x3 pixels. The X-ray veto drops 3x3 sums above about ten electrons. zlp_threshold_adu: lane pixels above 10 ADU (5 sigma of the 2 ADU lane noise) are summed, instead of the analog sum of all lane pixels.",
+   "zlp_threshold_adu": 10.0
+  },
+  "projections": [
+   {
+    "name": "total",
+    "window_eV": [
+     -30.0,
+     432.0
+    ]
+   },
+   {
+    "name": "zlp",
+    "window_eV": [
+     -2.0,
+     2.0
+    ],
+    "align": false
+   },
+   {
+    "name": "zlp_E",
+    "window_eV": [
+     -2.0,
+     2.0
+    ],
+    "weight": "energy",
+    "align": false
+   }
+  ],
+  "alignment": {
+   "num": "zlp_E",
+   "den": "zlp"
+  },
+  "statistics": [
+   {
+    "name": "zlp_pos",
+    "class": "instrument",
+    "num": "zlp_E",
+    "den": "zlp",
+    "frames_per_sample": 16,
+    "change": 0.3,
+    "change_abs": true,
+    "info": {
+     "kind": "centroid",
+     "window_eV": [
+      -2.0,
+      2.0
+     ]
+    }
+   }
+  ],
+  "cusum": {
+   "warmup_frames": 1024,
+   "relearn_frames": 1024,
+   "settle_frames": 16,
+   "ewma_frames": 2048,
+   "baseline_freeze_fraction": 0.33,
+   "update_gate_z": 5.0,
+   "k": 0.25,
+   "h": 22.0,
+   "z_clip": 8.0,
+   "fast_z": 10.0,
+   "fast_consecutive": 2,
+   "min_denominator": 1.0,
+   "false_alarm_frames": 10000000.0,
+   "freeze_variance": false
+  },
+  "capture": {
+   "pre_frames": 256,
+   "post_frames": 128,
+   "onset_margin_frames": 32,
+   "spectra_pre_frames": 4096
+  }
+ }
+}

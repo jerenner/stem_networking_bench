@@ -1,0 +1,10 @@
+{
+ "description": "Short menu for replaying a few thousand measured frames through the CUDA recorder (measured_replay.py): quick learning, 16-frame samples only, no scan.",
+ "false_alarm_frames": 1e5,
+ "cusum": {"warmup_frames": 1024, "relearn_frames": 1024, "ewma_frames": 2048},
+ "capture": {"holdoff_frames": 512},
+ "watch": [
+  {"name": "lowloss", "kind": "fraction", "window_eV": [8, 60], "change": 0.25, "frames_per_sample": 16},
+  {"name": "thickness", "kind": "ratio", "window_eV": [8, 60], "over": "zlp", "change": 0.25, "frames_per_sample": 16}
+ ]
+}

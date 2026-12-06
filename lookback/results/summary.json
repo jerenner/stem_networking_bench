@@ -1,0 +1,1741 @@
+{
+ "run": "/home/jrenner/lookback_runs/lmto4096",
+ "frames": 4096,
+ "plan": {
+  "calibration": {
+   "frames": 256,
+   "adu_per_electron_core": 138.11363352529494,
+   "adu_per_electron_zlp": 58.05973339442002,
+   "core_electrons": 626669.0,
+   "zlp_electrons": 10147774.0,
+   "masked_fraction": 0.0008728027343749556
+  },
+  "cusum": {
+   "warmup_frames": 256,
+   "relearn_frames": 256,
+   "settle_frames": 16,
+   "ewma_frames": 2048,
+   "baseline_freeze_fraction": 0.33,
+   "update_gate_z": 5.0,
+   "k": 0.25,
+   "h": 22.0,
+   "z_clip": 8.0,
+   "fast_z": 10.0,
+   "fast_consecutive": 2,
+   "min_denominator": 1.0
+  },
+  "capture": {
+   "pre_frames": 384,
+   "post_frames": 128,
+   "onset_margin_frames": 32,
+   "spectra_pre_frames": 4096
+  }
+ },
+ "parity": {
+  "frames_compared": 4096,
+  "spectra_values": 13369344,
+  "spectra_mismatches": 0,
+  "spectra_max_abs_diff": 0.0,
+  "proj_max_rel_diff": {
+   "total": 5.53220050102186e-16,
+   "zlp": 1.3599662214320207e-16,
+   "zlp_E": 1.076383691952431e-12,
+   "zlp_al": 2.545559246464021e-16,
+   "lowloss": 1.1775578947921388e-15,
+   "li_k": 1.3212129006787372e-15,
+   "ti_l": 1.9021336133893304e-15,
+   "o_k": 3.745900903403768e-14,
+   "mn_l": 4.2979347397639676e-16,
+   "mn_l3": 3.911830777585825e-16,
+   "mn_l3_E": 3.433039134762353e-16
+  },
+  "delta_max_abs_diff_eV": 2.220446049250313e-16,
+  "hot_pixels_ref": 14157,
+  "hot_pixels_gpu": 14157,
+  "hot_per_frame_identical": true,
+  "triggers_ref": 12,
+  "triggers_gpu": 12,
+  "triggers_identical": true,
+  "python_engine_on_gpu_projections_identical": true,
+  "trigger_value_max_abs_diff": 0.0,
+  "capture_windows_identical": true,
+  "captures": [
+   {
+    "index": 0,
+    "start": 263,
+    "end": 919,
+    "frames": 657,
+    "raw_frames_identical": true,
+    "raw_frames_mismatched": 0,
+    "spectra_frames": 920,
+    "spectra_range": [
+     0,
+     919
+    ],
+    "spectra_identical_to_reference": true
+   },
+   {
+    "index": 1,
+    "start": 769,
+    "end": 1343,
+    "frames": 575,
+    "raw_frames_identical": true,
+    "raw_frames_mismatched": 0,
+    "spectra_frames": 1344,
+    "spectra_range": [
+     0,
+     1343
+    ],
+    "spectra_identical_to_reference": true
+   },
+   {
+    "index": 2,
+    "start": 1407,
+    "end": 1935,
+    "frames": 529,
+    "raw_frames_identical": true,
+    "raw_frames_mismatched": 0,
+    "spectra_frames": 1936,
+    "spectra_range": [
+     0,
+     1935
+    ],
+    "spectra_identical_to_reference": true
+   },
+   {
+    "index": 3,
+    "start": 1921,
+    "end": 2433,
+    "frames": 513,
+    "raw_frames_identical": true,
+    "raw_frames_mismatched": 0,
+    "spectra_frames": 2434,
+    "spectra_range": [
+     0,
+     2433
+    ],
+    "spectra_identical_to_reference": true
+   },
+   {
+    "index": 4,
+    "start": 2671,
+    "end": 3183,
+    "frames": 513,
+    "raw_frames_identical": true,
+    "raw_frames_mismatched": 0,
+    "spectra_frames": 3184,
+    "spectra_range": [
+     0,
+     3183
+    ],
+    "spectra_identical_to_reference": true
+   }
+  ]
+ },
+ "detection": {
+  "events": [
+   {
+    "id": "E1",
+    "type": "thickness_step",
+    "class": "physics",
+    "onset": 640,
+    "story": "Particle drifts or thickens under the beam: t/lambda 0.30 -> 0.34.",
+    "detected": true,
+    "first_trigger_frame": 647,
+    "delay_frames": 7,
+    "statistic": "zlp_fraction",
+    "rule": "cusum",
+    "onset_estimate": 640,
+    "onset_error_frames": 0,
+    "statistics_fired": [
+     "li_k_fraction",
+     "lowloss_fraction",
+     "mn_l_fraction",
+     "o_k_fraction",
+     "ti_l_fraction",
+     "zlp_fraction"
+    ],
+    "triggers": 6,
+    "capture": 0,
+    "capture_frames_before_onset": 377,
+    "capture_holds_onset": true
+   },
+   {
+    "id": "E2",
+    "type": "transient",
+    "class": "physics",
+    "onset": 1152,
+    "story": "A void or bubble crosses the probe for 4 frames (~0.1 ms of sensor time).",
+    "detected": true,
+    "first_trigger_frame": 1153,
+    "delay_frames": 1,
+    "statistic": "zlp_fraction",
+    "rule": "fast",
+    "onset_estimate": 1152,
+    "onset_error_frames": 0,
+    "statistics_fired": [
+     "lowloss_fraction",
+     "zlp_fraction"
+    ],
+    "triggers": 2,
+    "capture": 1,
+    "capture_frames_before_onset": 383,
+    "capture_holds_onset": true
+   },
+   {
+    "id": "E3",
+    "type": "edge_scale",
+    "class": "physics",
+    "onset": 1664,
+    "story": "Oxygen loss: O K edge intensity drops by 25%.",
+    "detected": true,
+    "first_trigger_frame": 1791,
+    "delay_frames": 127,
+    "statistic": "o_k_fraction",
+    "rule": "cusum",
+    "onset_estimate": 1680,
+    "onset_error_frames": 16,
+    "statistics_fired": [
+     "mn_l_fraction",
+     "o_k_fraction"
+    ],
+    "triggers": 2,
+    "capture": 2,
+    "capture_frames_before_onset": 257,
+    "capture_holds_onset": true
+   },
+   {
+    "id": "E4",
+    "type": "energy_jump",
+    "class": "instrument",
+    "onset": 2304,
+    "story": "High-voltage or spectrometer glitch: whole spectrum shifts by +0.4 eV.",
+    "detected": true,
+    "first_trigger_frame": 2305,
+    "delay_frames": 1,
+    "statistic": "zlp_centroid_eV",
+    "rule": "fast",
+    "onset_estimate": 2304,
+    "onset_error_frames": 0,
+    "statistics_fired": [
+     "zlp_centroid_eV"
+    ],
+    "triggers": 1,
+    "capture": 3,
+    "capture_frames_before_onset": 383,
+    "capture_holds_onset": true
+   },
+   {
+    "id": "E5",
+    "type": "white_line_change",
+    "class": "physics",
+    "onset": 2944,
+    "story": "Mn reduction (Mn3+ -> Mn2+-like): L3 moves -1.5 eV and L3/L2 rises 2.5 -> 4.0.",
+    "detected": true,
+    "first_trigger_frame": 3055,
+    "delay_frames": 111,
+    "statistic": "mn_l3_centroid_eV",
+    "rule": "cusum",
+    "onset_estimate": 2944,
+    "onset_error_frames": 0,
+    "statistics_fired": [
+     "mn_l3_centroid_eV"
+    ],
+    "triggers": 1,
+    "capture": 4,
+    "capture_frames_before_onset": 273,
+    "capture_holds_onset": true
+   }
+  ],
+  "unattributed_triggers": []
+ },
+ "captures": [
+  {
+   "index": 0,
+   "start": 263,
+   "end": 919,
+   "frames": 657,
+   "triggers": [
+    "647:zlp_fraction",
+    "648:lowloss_fraction",
+    "671:li_k_fraction",
+    "735:o_k_fraction",
+    "791:ti_l_fraction"
+   ],
+   "t_open_to_written_s": 1.235
+  },
+  {
+   "index": 1,
+   "start": 769,
+   "end": 1343,
+   "frames": 575,
+   "triggers": [
+    "1153:zlp_fraction",
+    "1153:lowloss_fraction",
+    "1215:mn_l_fraction"
+   ],
+   "t_open_to_written_s": 1.956
+  },
+  {
+   "index": 2,
+   "start": 1407,
+   "end": 1935,
+   "frames": 529,
+   "triggers": [
+    "1791:o_k_fraction",
+    "1807:mn_l_fraction"
+   ],
+   "t_open_to_written_s": 2.551
+  },
+  {
+   "index": 3,
+   "start": 1921,
+   "end": 2433,
+   "frames": 513,
+   "triggers": [
+    "2305:zlp_centroid_eV"
+   ],
+   "t_open_to_written_s": 2.7
+  },
+  {
+   "index": 4,
+   "start": 2671,
+   "end": 3183,
+   "frames": 513,
+   "triggers": [
+    "3055:mn_l3_centroid_eV"
+   ],
+   "t_open_to_written_s": 3.572
+  }
+ ],
+ "bench": [
+  {
+   "label": "d2d_12.5GBps_events",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 12.5,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 1024,
+   "pool_frames": 1024,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 26.7014,
+   "feed_s": 26.7002,
+   "finish_s": 0.4781,
+   "achieved_GBps": 4.826,
+   "achieved_fps": 2454.4,
+   "late_buckets": 3984,
+   "triggers": 266,
+   "captures": 139,
+   "capture_frames": 77276,
+   "capture_bytes_copied": 151930798080,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 1.179138,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.1727,
+    "p50": 0.166,
+    "p99": 0.5454,
+    "p999": 0.547,
+    "max": 0.5593
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.0971,
+    "p50": 1.0556,
+    "p99": 2.3843,
+    "p999": 2.4196,
+    "max": 2.4256
+   },
+   "bucket_host_ms": {
+    "mean": 0.0034,
+    "p50": 0.0032,
+    "p99": 0.0066,
+    "p999": 0.0228,
+    "max": 0.0282
+   },
+   "decision_latency_ms": {
+    "mean": 1.1005,
+    "p50": 1.0595,
+    "p99": 2.3866,
+    "p999": 2.4226,
+    "max": 2.4281
+   },
+   "due_to_decision_ms": {
+    "mean": 7885.9831,
+    "p50": 7882.5733,
+    "p99": 16212.0831,
+    "p999": 16383.0807,
+    "max": 16393.4515
+   },
+   "producer_wait_ms": {
+    "mean": 6.4092,
+    "p50": 4.8574,
+    "p99": 71.3808,
+    "p999": 139.8975,
+    "max": 140.9108
+   },
+   "producer_late_ms": {
+    "mean": 7884.732,
+    "p50": 7881.3652,
+    "p99": 16209.9602,
+    "p999": 16381.8402,
+    "max": 16392.2771
+   }
+  },
+  {
+   "label": "d2d_12.5GBps_quiet",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 12.5,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 10.309,
+   "feed_s": 10.308,
+   "finish_s": 0.0011,
+   "achieved_GBps": 12.499,
+   "achieved_fps": 6357.1,
+   "late_buckets": 0,
+   "triggers": 0,
+   "captures": 0,
+   "capture_frames": 0,
+   "capture_bytes_copied": 0,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.0,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.1659,
+    "p50": 0.1644,
+    "p99": 0.1937,
+    "p999": 0.2098,
+    "max": 0.2396
+   },
+   "bucket_gpu_ms": {
+    "mean": 0.92,
+    "p50": 0.9199,
+    "p99": 0.9404,
+    "p999": 0.9538,
+    "max": 1.3659
+   },
+   "bucket_host_ms": {
+    "mean": 0.0038,
+    "p50": 0.0031,
+    "p99": 0.0172,
+    "p999": 0.0183,
+    "max": 0.0327
+   },
+   "decision_latency_ms": {
+    "mean": 0.9238,
+    "p50": 0.924,
+    "p99": 0.9455,
+    "p999": 0.9573,
+    "max": 1.3758
+   },
+   "due_to_decision_ms": {
+    "mean": 1.0994,
+    "p50": 1.0968,
+    "p99": 1.1647,
+    "p999": 1.5156,
+    "max": 1.8786
+   },
+   "producer_wait_ms": {
+    "mean": 0.0001,
+    "p50": 0.0001,
+    "p99": 0.0006,
+    "p999": 0.0009,
+    "max": 0.0034
+   },
+   "producer_late_ms": {
+    "mean": 0.0377,
+    "p50": 0.0297,
+    "p99": 0.1669,
+    "p999": 0.196,
+    "max": 1.6756
+   }
+  },
+  {
+   "label": "d2d_12.5GBps_ring144_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 12.5,
+   "frames": 131072,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 144,
+   "max_inflight": 8,
+   "ring_frames": 2304,
+   "ring_GB": 4.53,
+   "result_ring_frames": 32768,
+   "device_bytes": 4534269440,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 20.6172,
+   "feed_s": 20.6159,
+   "finish_s": 3.4154,
+   "achieved_GBps": 12.499,
+   "achieved_fps": 6357.4,
+   "late_buckets": 333,
+   "triggers": 35,
+   "captures": 10,
+   "capture_frames": 6167,
+   "capture_bytes_copied": 12124815360,
+   "capture_bytes_written": 12124815360,
+   "capture_write_span_s": 18.954,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.04705,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 4,
+   "entries_detected": 4,
+   "exits": 3,
+   "exits_detected": 3,
+   "entries_captured": 4,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 0.174,
+    "p50": 0.1644,
+    "p99": 0.5102,
+    "p999": 0.5345,
+    "max": 0.5466
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.124,
+    "p50": 0.926,
+    "p99": 8.1283,
+    "p999": 8.176,
+    "max": 8.1988
+   },
+   "bucket_host_ms": {
+    "mean": 0.0033,
+    "p50": 0.0032,
+    "p99": 0.0049,
+    "p999": 0.0167,
+    "max": 0.0334
+   },
+   "decision_latency_ms": {
+    "mean": 1.1273,
+    "p50": 0.9294,
+    "p99": 8.1307,
+    "p999": 8.1787,
+    "max": 8.2016
+   },
+   "due_to_decision_ms": {
+    "mean": 3.6483,
+    "p50": 1.1019,
+    "p99": 88.2281,
+    "p999": 110.7029,
+    "max": 115.0188
+   },
+   "producer_wait_ms": {
+    "mean": 0.1019,
+    "p50": 0.0001,
+    "p99": 4.8355,
+    "p999": 5.0456,
+    "max": 18.2236
+   },
+   "producer_late_ms": {
+    "mean": 2.3679,
+    "p50": 0.0299,
+    "p99": 82.2914,
+    "p999": 108.1514,
+    "max": 113.2431
+   }
+  },
+  {
+   "label": "d2d_12.5GBps_ring176_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 12.5,
+   "frames": 131072,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 176,
+   "max_inflight": 8,
+   "ring_frames": 2816,
+   "ring_GB": 5.536,
+   "result_ring_frames": 32768,
+   "device_bytes": 5540902400,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 20.617,
+   "feed_s": 20.6159,
+   "finish_s": 4.0858,
+   "achieved_GBps": 12.499,
+   "achieved_fps": 6357.5,
+   "late_buckets": 78,
+   "triggers": 35,
+   "captures": 10,
+   "capture_frames": 6167,
+   "capture_bytes_copied": 12124815360,
+   "capture_bytes_written": 12124815360,
+   "capture_write_span_s": 19.624,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.04705,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 4,
+   "entries_detected": 4,
+   "exits": 3,
+   "exits_detected": 3,
+   "entries_captured": 4,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 0.1674,
+    "p50": 0.1645,
+    "p99": 0.1936,
+    "p999": 0.514,
+    "max": 0.548
+   },
+   "bucket_gpu_ms": {
+    "mean": 0.9767,
+    "p50": 0.927,
+    "p99": 1.2222,
+    "p999": 7.9142,
+    "max": 8.1896
+   },
+   "bucket_host_ms": {
+    "mean": 0.0036,
+    "p50": 0.0032,
+    "p99": 0.0165,
+    "p999": 0.0183,
+    "max": 0.0312
+   },
+   "decision_latency_ms": {
+    "mean": 0.9803,
+    "p50": 0.9306,
+    "p99": 1.2256,
+    "p999": 7.9168,
+    "max": 8.1924
+   },
+   "due_to_decision_ms": {
+    "mean": 1.3052,
+    "p50": 1.1038,
+    "p99": 6.5799,
+    "p999": 28.9913,
+    "max": 32.9358
+   },
+   "producer_wait_ms": {
+    "mean": 0.025,
+    "p50": 0.0001,
+    "p99": 0.0006,
+    "p999": 4.9725,
+    "max": 5.1182
+   },
+   "producer_late_ms": {
+    "mean": 0.1811,
+    "p50": 0.0304,
+    "p99": 1.2746,
+    "p999": 26.4216,
+    "max": 31.1195
+   }
+  },
+  {
+   "label": "d2d_12.5GBps_ring64_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 12.5,
+   "frames": 131072,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 20.6172,
+   "feed_s": 20.6159,
+   "finish_s": 4.0492,
+   "achieved_GBps": 12.499,
+   "achieved_fps": 6357.4,
+   "late_buckets": 781,
+   "triggers": 35,
+   "captures": 10,
+   "capture_frames": 6167,
+   "capture_bytes_copied": 12124815360,
+   "capture_bytes_written": 12124815360,
+   "capture_write_span_s": 19.588,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.04705,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 4,
+   "entries_detected": 4,
+   "exits": 3,
+   "exits_detected": 3,
+   "entries_captured": 4,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 0.1914,
+    "p50": 0.1646,
+    "p99": 0.514,
+    "p999": 0.5374,
+    "max": 0.5456
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.4853,
+    "p50": 0.926,
+    "p99": 8.1947,
+    "p999": 8.2391,
+    "max": 8.2683
+   },
+   "bucket_host_ms": {
+    "mean": 0.0033,
+    "p50": 0.0031,
+    "p99": 0.0056,
+    "p999": 0.0178,
+    "max": 0.0341
+   },
+   "decision_latency_ms": {
+    "mean": 1.4886,
+    "p50": 0.9293,
+    "p99": 8.1968,
+    "p999": 8.2419,
+    "max": 8.2715
+   },
+   "due_to_decision_ms": {
+    "mean": 17.4816,
+    "p50": 1.1019,
+    "p99": 286.2702,
+    "p999": 308.5169,
+    "max": 311.8901
+   },
+   "producer_wait_ms": {
+    "mean": 0.2375,
+    "p50": 0.0001,
+    "p99": 4.8398,
+    "p999": 5.0448,
+    "max": 137.3648
+   },
+   "producer_late_ms": {
+    "mean": 15.8237,
+    "p50": 0.0299,
+    "p99": 280.4533,
+    "p999": 305.136,
+    "max": 310.1133
+   }
+  },
+  {
+   "label": "d2d_9GBps_events",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 9.0,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 1024,
+   "pool_frames": 1024,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 26.7281,
+   "feed_s": 26.7269,
+   "finish_s": 0.477,
+   "achieved_GBps": 4.821,
+   "achieved_fps": 2452.0,
+   "late_buckets": 3964,
+   "triggers": 266,
+   "captures": 139,
+   "capture_frames": 77276,
+   "capture_bytes_copied": 151930798080,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 1.179138,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.1728,
+    "p50": 0.1661,
+    "p99": 0.5427,
+    "p999": 0.5448,
+    "max": 0.553
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.0897,
+    "p50": 1.041,
+    "p99": 2.3684,
+    "p999": 2.3943,
+    "max": 2.399
+   },
+   "bucket_host_ms": {
+    "mean": 0.0034,
+    "p50": 0.0032,
+    "p99": 0.0069,
+    "p999": 0.022,
+    "max": 0.033
+   },
+   "decision_latency_ms": {
+    "mean": 1.0931,
+    "p50": 1.0442,
+    "p99": 2.3713,
+    "p999": 2.3965,
+    "max": 2.4013
+   },
+   "due_to_decision_ms": {
+    "mean": 5921.5537,
+    "p50": 5919.7506,
+    "p99": 12271.4748,
+    "p999": 12405.879,
+    "max": 12411.5105
+   },
+   "producer_wait_ms": {
+    "mean": 6.3736,
+    "p50": 4.848,
+    "p99": 73.0162,
+    "p999": 138.066,
+    "max": 140.5556
+   },
+   "producer_late_ms": {
+    "mean": 5920.3092,
+    "p50": 5918.5555,
+    "p99": 12270.2875,
+    "p999": 12404.7047,
+    "max": 12410.3374
+   }
+  },
+  {
+   "label": "d2d_9GBps_events_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 9.0,
+   "frames": 16384,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 1024,
+   "pool_frames": 1024,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 57.4651,
+   "feed_s": 57.4638,
+   "finish_s": 6.3627,
+   "achieved_GBps": 0.561,
+   "achieved_fps": 285.1,
+   "late_buckets": 895,
+   "triggers": 64,
+   "captures": 33,
+   "capture_frames": 18426,
+   "capture_bytes_copied": 36226990080,
+   "capture_bytes_written": 36226990080,
+   "capture_write_span_s": 63.653,
+   "staging_waits": 1029,
+   "staging_wait_s": 55.2042,
+   "hot_overflows": 0,
+   "capture_duty": 1.124634,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.1779,
+    "p50": 0.1704,
+    "p99": 0.5448,
+    "p999": 0.6369,
+    "max": 0.639
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.0749,
+    "p50": 0.9784,
+    "p99": 2.4017,
+    "p999": 3.0082,
+    "max": 3.0381
+   },
+   "bucket_host_ms": {
+    "mean": 0.0047,
+    "p50": 0.0042,
+    "p99": 0.0182,
+    "p999": 0.0308,
+    "max": 0.0348
+   },
+   "decision_latency_ms": {
+    "mean": 1.0796,
+    "p50": 0.9834,
+    "p99": 2.4045,
+    "p999": 3.0113,
+    "max": 3.0418
+   },
+   "due_to_decision_ms": {
+    "mean": 21004.4025,
+    "p50": 18924.8257,
+    "p99": 53806.2889,
+    "p999": 53878.0782,
+    "max": 53885.9606
+   },
+   "producer_wait_ms": {
+    "mean": 55.6218,
+    "p50": 11.2141,
+    "p99": 1850.5345,
+    "p999": 2154.5843,
+    "max": 2186.9943
+   },
+   "producer_late_ms": {
+    "mean": 21003.1851,
+    "p50": 18923.5346,
+    "p99": 53804.9883,
+    "p999": 53876.7629,
+    "max": 53884.6433
+   }
+  },
+  {
+   "label": "d2d_9GBps_quiet",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 9.0,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 14.3179,
+   "feed_s": 14.3166,
+   "finish_s": 0.0014,
+   "achieved_GBps": 8.999,
+   "achieved_fps": 4577.2,
+   "late_buckets": 0,
+   "triggers": 0,
+   "captures": 0,
+   "capture_frames": 0,
+   "capture_bytes_copied": 0,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.0,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.1671,
+    "p50": 0.1623,
+    "p99": 0.1943,
+    "p999": 0.2108,
+    "max": 0.2207
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.1378,
+    "p50": 1.1508,
+    "p99": 1.1825,
+    "p999": 1.1971,
+    "max": 1.3714
+   },
+   "bucket_host_ms": {
+    "mean": 0.0054,
+    "p50": 0.0033,
+    "p99": 0.0176,
+    "p999": 0.0287,
+    "max": 0.0372
+   },
+   "decision_latency_ms": {
+    "mean": 1.1432,
+    "p50": 1.1551,
+    "p99": 1.1893,
+    "p999": 1.2048,
+    "max": 1.3808
+   },
+   "due_to_decision_ms": {
+    "mean": 1.3229,
+    "p50": 1.3266,
+    "p99": 1.4057,
+    "p999": 1.6223,
+    "max": 3.5634
+   },
+   "producer_wait_ms": {
+    "mean": 0.0002,
+    "p50": 0.0001,
+    "p99": 0.0006,
+    "p999": 0.0008,
+    "max": 0.0009
+   },
+   "producer_late_ms": {
+    "mean": 0.0545,
+    "p50": 0.0313,
+    "p99": 0.1876,
+    "p999": 0.2934,
+    "max": 0.9393
+   }
+  },
+  {
+   "label": "d2d_9GBps_ring144_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 9.0,
+   "frames": 131072,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 144,
+   "max_inflight": 8,
+   "ring_frames": 2304,
+   "ring_GB": 4.53,
+   "result_ring_frames": 32768,
+   "device_bytes": 4534269440,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 28.6345,
+   "feed_s": 28.6332,
+   "finish_s": 0.9464,
+   "achieved_GBps": 9.0,
+   "achieved_fps": 4577.4,
+   "late_buckets": 0,
+   "triggers": 35,
+   "captures": 10,
+   "capture_frames": 6167,
+   "capture_bytes_copied": 12124815360,
+   "capture_bytes_written": 12124815360,
+   "capture_write_span_s": 22.528,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.04705,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 4,
+   "entries_detected": 4,
+   "exits": 3,
+   "exits_detected": 3,
+   "entries_captured": 4,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 0.166,
+    "p50": 0.1633,
+    "p99": 0.1948,
+    "p999": 0.2145,
+    "max": 0.2164
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.0898,
+    "p50": 1.1326,
+    "p99": 1.2595,
+    "p999": 1.4373,
+    "max": 1.4612
+   },
+   "bucket_host_ms": {
+    "mean": 0.0044,
+    "p50": 0.0033,
+    "p99": 0.0174,
+    "p999": 0.0247,
+    "max": 0.0309
+   },
+   "decision_latency_ms": {
+    "mean": 1.0942,
+    "p50": 1.137,
+    "p99": 1.2631,
+    "p999": 1.4404,
+    "max": 1.4644
+   },
+   "due_to_decision_ms": {
+    "mean": 1.2724,
+    "p50": 1.3093,
+    "p99": 1.4951,
+    "p999": 1.7378,
+    "max": 3.7042
+   },
+   "producer_wait_ms": {
+    "mean": 0.0001,
+    "p50": 0.0001,
+    "p99": 0.0007,
+    "p999": 0.0008,
+    "max": 0.0027
+   },
+   "producer_late_ms": {
+    "mean": 0.045,
+    "p50": 0.0326,
+    "p99": 0.1844,
+    "p999": 0.2736,
+    "max": 1.588
+   }
+  },
+  {
+   "label": "d2d_9GBps_ring64_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 9.0,
+   "frames": 131072,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 28.6345,
+   "feed_s": 28.6332,
+   "finish_s": 1.0215,
+   "achieved_GBps": 9.0,
+   "achieved_fps": 4577.4,
+   "late_buckets": 346,
+   "triggers": 35,
+   "captures": 10,
+   "capture_frames": 6167,
+   "capture_bytes_copied": 12124815360,
+   "capture_bytes_written": 12124815360,
+   "capture_write_span_s": 22.603,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.04705,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 4,
+   "entries_detected": 4,
+   "exits": 3,
+   "exits_detected": 3,
+   "entries_captured": 4,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 0.1759,
+    "p50": 0.1637,
+    "p99": 0.5086,
+    "p999": 0.5298,
+    "max": 0.5448
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.2768,
+    "p50": 1.1333,
+    "p99": 8.0919,
+    "p999": 8.1207,
+    "max": 8.1299
+   },
+   "bucket_host_ms": {
+    "mean": 0.0047,
+    "p50": 0.0033,
+    "p99": 0.0175,
+    "p999": 0.0274,
+    "max": 0.037
+   },
+   "decision_latency_ms": {
+    "mean": 1.2816,
+    "p50": 1.1369,
+    "p99": 8.0944,
+    "p999": 8.123,
+    "max": 8.1322
+   },
+   "due_to_decision_ms": {
+    "mean": 6.4602,
+    "p50": 1.3112,
+    "p99": 168.7979,
+    "p999": 191.3426,
+    "max": 194.9936
+   },
+   "producer_wait_ms": {
+    "mean": 0.1491,
+    "p50": 0.0001,
+    "p99": 4.8479,
+    "p999": 5.1349,
+    "max": 134.1584
+   },
+   "producer_late_ms": {
+    "mean": 5.0363,
+    "p50": 0.0322,
+    "p99": 164.9005,
+    "p999": 189.5702,
+    "max": 193.2216
+   }
+  },
+  {
+   "label": "d2d_max_quiet",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "d2d",
+   "rate_target_GBps": 0.0,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 4.4522,
+   "feed_s": 4.4447,
+   "finish_s": 0.0075,
+   "achieved_GBps": 28.94,
+   "achieved_fps": 14719.9,
+   "late_buckets": 0,
+   "triggers": 0,
+   "captures": 0,
+   "capture_frames": 0,
+   "capture_bytes_copied": 0,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.0,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 0.5036,
+    "p50": 0.506,
+    "p99": 0.535,
+    "p999": 0.5423,
+    "max": 0.5465
+   },
+   "bucket_gpu_ms": {
+    "mean": 8.1306,
+    "p50": 8.1399,
+    "p99": 8.2293,
+    "p999": 8.2521,
+    "max": 8.2548
+   },
+   "bucket_host_ms": {
+    "mean": 0.0022,
+    "p50": 0.0021,
+    "p99": 0.0028,
+    "p999": 0.004,
+    "max": 0.0326
+   },
+   "decision_latency_ms": {
+    "mean": 8.1328,
+    "p50": 8.1422,
+    "p99": 8.2315,
+    "p999": 8.2548,
+    "max": 8.2571
+   },
+   "due_to_decision_ms": {
+    "mean": 9.6976,
+    "p50": 9.7109,
+    "p99": 9.8161,
+    "p999": 10.0898,
+    "max": 10.872
+   },
+   "producer_wait_ms": {
+    "mean": 1.0494,
+    "p50": 1.0558,
+    "p99": 1.0979,
+    "p999": 1.3665,
+    "max": 1.8449
+   },
+   "producer_late_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p99": 0.0,
+    "p999": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "label": "h2d_5GBps_events",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "h2d",
+   "rate_target_GBps": 5.0,
+   "frames": 16384,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 0,
+   "pool_frames": 4096,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 6.6731,
+   "feed_s": 6.6304,
+   "finish_s": 0.0528,
+   "achieved_GBps": 4.827,
+   "achieved_fps": 2455.2,
+   "late_buckets": 446,
+   "triggers": 63,
+   "captures": 26,
+   "capture_frames": 15519,
+   "capture_bytes_copied": 30511595520,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.947205,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 5.5469,
+    "p50": 5.5789,
+    "p99": 5.9391,
+    "p999": 5.976,
+    "max": 5.9781
+   },
+   "bucket_gpu_ms": {
+    "mean": 1.1191,
+    "p50": 1.1336,
+    "p99": 1.3191,
+    "p999": 1.3328,
+    "max": 1.336
+   },
+   "bucket_host_ms": {
+    "mean": 0.0026,
+    "p50": 0.0023,
+    "p99": 0.0061,
+    "p999": 0.0159,
+    "max": 0.0162
+   },
+   "decision_latency_ms": {
+    "mean": 1.1217,
+    "p50": 1.1355,
+    "p99": 1.321,
+    "p999": 1.3356,
+    "max": 1.338
+   },
+   "due_to_decision_ms": {
+    "mean": 67.6379,
+    "p50": 27.4506,
+    "p99": 271.2662,
+    "p999": 275.5151,
+    "max": 275.9778
+   },
+   "producer_wait_ms": {
+    "mean": 2.9547,
+    "p50": 0.0002,
+    "p99": 6.1176,
+    "p999": 98.555,
+    "max": 207.3178
+   },
+   "producer_late_ms": {
+    "mean": 52.4489,
+    "p50": 0.0518,
+    "p99": 264.362,
+    "p999": 268.5623,
+    "max": 269.1877
+   }
+  },
+  {
+   "label": "h2d_5GBps_quiet",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "h2d",
+   "rate_target_GBps": 5.0,
+   "frames": 32768,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 12.8907,
+   "feed_s": 12.8849,
+   "finish_s": 0.0059,
+   "achieved_GBps": 4.998,
+   "achieved_fps": 2542.0,
+   "late_buckets": 0,
+   "triggers": 0,
+   "captures": 0,
+   "capture_frames": 0,
+   "capture_bytes_copied": 0,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.0,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 4.9616,
+    "p50": 4.9113,
+    "p99": 5.2359,
+    "p999": 5.3162,
+    "max": 5.3752
+   },
+   "bucket_gpu_ms": {
+    "mean": 0.927,
+    "p50": 0.9271,
+    "p99": 0.9491,
+    "p999": 0.9725,
+    "max": 0.9889
+   },
+   "bucket_host_ms": {
+    "mean": 0.0032,
+    "p50": 0.003,
+    "p99": 0.0042,
+    "p999": 0.0232,
+    "max": 0.0313
+   },
+   "decision_latency_ms": {
+    "mean": 0.9301,
+    "p50": 0.9301,
+    "p99": 0.9538,
+    "p999": 0.9763,
+    "max": 0.9922
+   },
+   "due_to_decision_ms": {
+    "mean": 5.8996,
+    "p50": 5.8578,
+    "p99": 6.1819,
+    "p999": 6.2441,
+    "max": 6.349
+   },
+   "producer_wait_ms": {
+    "mean": 0.0001,
+    "p50": 0.0001,
+    "p99": 0.0002,
+    "p999": 0.0003,
+    "max": 0.0008
+   },
+   "producer_late_ms": {
+    "mean": 0.0367,
+    "p50": 0.0286,
+    "p99": 0.0698,
+    "p999": 1.0567,
+    "max": 5.0794
+   }
+  },
+  {
+   "label": "h2d_5GBps_ring64_sparse_write",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "h2d",
+   "rate_target_GBps": 5.0,
+   "frames": 65536,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 4457627648,
+   "elapsed_s": 25.7765,
+   "feed_s": 25.7699,
+   "finish_s": 1.1163,
+   "achieved_GBps": 4.999,
+   "achieved_fps": 2542.5,
+   "late_buckets": 0,
+   "triggers": 15,
+   "captures": 4,
+   "capture_frames": 2505,
+   "capture_bytes_copied": 4925030400,
+   "capture_bytes_written": 4925030400,
+   "capture_write_span_s": 14.19,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.038223,
+   "copy_piece_frames": 1,
+   "inject_start": 640,
+   "inject_frames": 512,
+   "inject_every": 32768,
+   "injections": 2,
+   "entries_detected": 2,
+   "exits": 1,
+   "exits_detected": 1,
+   "entries_captured": 2,
+   "unattributed_triggers": 0,
+   "entry_delay_frames": {
+    "mean": 6.0,
+    "p50": 6.0,
+    "p99": 6.0,
+    "p999": 6.0,
+    "max": 6.0
+   },
+   "exit_delay_frames": {
+    "mean": 4.0,
+    "p50": 4.0,
+    "p99": 4.0,
+    "p999": 4.0,
+    "max": 4.0
+   },
+   "bucket_fill_ms": {
+    "mean": 4.9873,
+    "p50": 4.9163,
+    "p99": 5.5927,
+    "p999": 5.8451,
+    "max": 5.8909
+   },
+   "bucket_gpu_ms": {
+    "mean": 0.9298,
+    "p50": 0.9213,
+    "p99": 1.1898,
+    "p999": 1.2868,
+    "max": 1.3354
+   },
+   "bucket_host_ms": {
+    "mean": 0.0032,
+    "p50": 0.003,
+    "p99": 0.0054,
+    "p999": 0.0187,
+    "max": 0.0302
+   },
+   "decision_latency_ms": {
+    "mean": 0.933,
+    "p50": 0.9245,
+    "p99": 1.1922,
+    "p999": 1.2901,
+    "max": 1.3383
+   },
+   "due_to_decision_ms": {
+    "mean": 5.9292,
+    "p50": 5.8536,
+    "p99": 6.8541,
+    "p999": 7.048,
+    "max": 7.213
+   },
+   "producer_wait_ms": {
+    "mean": 0.0001,
+    "p50": 0.0001,
+    "p99": 0.0003,
+    "p999": 0.0005,
+    "max": 0.0007
+   },
+   "producer_late_ms": {
+    "mean": 0.0387,
+    "p50": 0.0289,
+    "p99": 0.0981,
+    "p999": 0.9235,
+    "max": 5.0786
+   }
+  },
+  {
+   "label": "h2d_max_quiet",
+   "gpu": "NVIDIA GeForce RTX 2070",
+   "sm": "75",
+   "copy_engines": 3,
+   "source": "h2d",
+   "rate_target_GBps": 0.0,
+   "frames": 32768,
+   "frame_bytes": 1966080,
+   "frames_per_bucket": 16,
+   "pool_start": 256,
+   "pool_frames": 384,
+   "ring_buckets": 64,
+   "max_inflight": 8,
+   "ring_frames": 1024,
+   "ring_GB": 2.013,
+   "result_ring_frames": 32768,
+   "device_bytes": 2017687040,
+   "pinned_bytes": 1437728768,
+   "elapsed_s": 10.1915,
+   "feed_s": 10.1523,
+   "finish_s": 0.0394,
+   "achieved_GBps": 6.321,
+   "achieved_fps": 3215.2,
+   "late_buckets": 0,
+   "triggers": 0,
+   "captures": 0,
+   "capture_frames": 0,
+   "capture_bytes_copied": 0,
+   "capture_bytes_written": 0,
+   "capture_write_span_s": 0.0,
+   "staging_waits": 0,
+   "staging_wait_s": 0.0,
+   "hot_overflows": 0,
+   "capture_duty": 0.0,
+   "copy_piece_frames": 1,
+   "bucket_fill_ms": {
+    "mean": 4.9742,
+    "p50": 4.9366,
+    "p99": 5.2498,
+    "p999": 5.3304,
+    "max": 5.3585
+   },
+   "bucket_gpu_ms": {
+    "mean": 0.9634,
+    "p50": 0.9574,
+    "p99": 1.1913,
+    "p999": 1.2179,
+    "max": 1.2428
+   },
+   "bucket_host_ms": {
+    "mean": 0.0022,
+    "p50": 0.0021,
+    "p99": 0.0032,
+    "p999": 0.0172,
+    "max": 0.0284
+   },
+   "decision_latency_ms": {
+    "mean": 0.9656,
+    "p50": 0.9596,
+    "p99": 1.193,
+    "p999": 1.22,
+    "max": 1.246
+   },
+   "due_to_decision_ms": {
+    "mean": 44.594,
+    "p50": 44.4706,
+    "p99": 46.6267,
+    "p999": 46.8368,
+    "max": 46.9453
+   },
+   "producer_wait_ms": {
+    "mean": 4.908,
+    "p50": 4.8983,
+    "p99": 5.2274,
+    "p999": 5.6921,
+    "max": 5.9877
+   },
+   "producer_late_ms": {
+    "mean": 0.0,
+    "p50": 0.0,
+    "p99": 0.0,
+    "p999": 0.0,
+    "max": 0.0
+   }
+  }
+ ]
+}

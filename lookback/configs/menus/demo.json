@@ -1,0 +1,23 @@
+{
+ "description": "Demonstration menu: one of each kind of watch, a scan of the core-loss range, a coincidence, a veto and a periodic capture. Used with configs/rx/rx_menu_100g.yaml.",
+ "false_alarm_frames": 1e7,
+ "capture": {"holdoff_frames": 2048},
+ "watch": [
+  {"name": "mn_l", "kind": "fraction", "window_eV": [636, 660], "change": 0.10, "drift": 0.06, "smooth_frames": 512},
+  {"name": "mn_jump", "kind": "ratio", "window_eV": [636, 660], "over_eV": [600, 632], "change": 0.12},
+  {"name": "mn_l3_pos", "kind": "centroid", "window_eV": [636, 646.5], "change_eV": 0.5, "below": 641.1, "smooth_frames": 256},
+  {"name": "mn_wl", "kind": "ratio", "window_eV": [636, 646.5], "over_eV": [647.5, 658], "change": 0.14, "solo": false},
+  {"name": "mn_reduced", "kind": "template", "from": "baseline", "to": "mn_reduced", "range_eV": [630, 665], "reject": ["thicker"], "fraction": 0.5},
+  {"name": "thickness", "kind": "ratio", "window_eV": [4, 60], "over": "zlp", "change": 0.05, "frames_per_sample": 1, "solo": false}
+ ],
+ "scan": [
+  {"name": "core", "range_eV": [400, 800], "width_eV": 8, "step_eV": 4, "change": 0.2, "frames_per_sample": 16}
+ ],
+ "coincidence": [
+  {"name": "mn_valence", "within_frames": 1024, "of": ["mn_l3_pos-", "mn_wl+"]}
+ ],
+ "veto": [
+  {"by": "thickness", "frames": 4096}
+ ],
+ "periodic": {"every_frames": 16384, "frames": 16}
+}

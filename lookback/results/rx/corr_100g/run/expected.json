@@ -1,0 +1,51 @@
+{
+ "electrons_per_frame": 42442.261706333185,
+ "scenes": [
+  "baseline",
+  "thicker",
+  "mn_reduced"
+ ],
+ "window_counts_per_frame": {
+  "total": [
+   42442.21422120342,
+   42442.19125303561,
+   42442.21570806138
+  ],
+  "zlp": [
+   30301.617655718903,
+   28967.52577856719,
+   30301.617655718903
+  ],
+  "zlp_E": [
+   30301.617655718903,
+   28967.52577856719,
+   30301.617655718903
+  ],
+  "mn_l": [
+   14.453802941329904,
+   16.199374084985138,
+   14.660715578952487
+  ]
+ },
+ "statistics": [
+  {
+   "statistic": "mn_l_fraction",
+   "window_eV": [
+    636.0,
+    660.0
+   ],
+   "frames_per_sample": 8,
+   "counts_per_sample": 115.63042353063923,
+   "value": 0.0003405525184430417,
+   "sigma_per_sample": 3.167539034848865e-05,
+   "relative_sigma_per_sample": 0.09301176362842387,
+   "change": 0.1,
+   "k": 0.5375664114890548,
+   "h": 12.026372825906915,
+   "delay_frames_at_change": 182.4854465795863,
+   "delay_frames_at_2x_change": 63.904457017087815,
+   "delay_frames_at_half_change": 1392.3096062218176,
+   "false_alarm_frames": 10000000.0
+  }
+ ]
+}

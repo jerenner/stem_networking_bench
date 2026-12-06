@@ -217,6 +217,17 @@ On the Spark bench:
 - Containers need `--privileged --network host --gpus all --ulimit memlock=-1`
   with `/dev/hugepages` mounted.
 
+## Look-back Recorder
+
+`lookback/` holds an optional triggered look-back recorder for
+`stem_daqiri_rx` (CUDA recorder in `lookback/cpp`, NumPy reference and studies
+in `lookback/lookback_py`, results in `lookback/results`). It is new and must
+stay off unless asked for: keep `STEM_DAQIRI_ENABLE_LOOKBACK` defaulting to
+`OFF`, keep `lookback.enabled` defaulting to `false`, and do not add a
+`lookback:` block with `enabled: true` to anything under `cpp_daqiri/configs/`.
+`lookback/cpp` is built with FMA contraction off so its results match the
+NumPy reference bit for bit; keep those flags.
+
 ## Conventions
 
 - Do not revert unrelated user changes in this shared workspace.

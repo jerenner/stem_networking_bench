@@ -1,0 +1,9 @@
+start_utc=2026-12-06T02:00:38Z
+host=laguar
+gpu=0
+image=stem_daqiri:synthetic-amd64 sha256:eaee99f8b169f402f27084412bfa75c0647d87220743a441ea9493ca48377354
+binary_sha256=57253a6070dc6bb4b9995ad1ea780d300d1a604acd4099f0f348f984a9ef8c74
+model=/home/jrenner/lookback_rx/model_mn
+captures=/data/lookback_rx/caps_mn_100g_v3
+12G	/data/lookback_rx/caps_mn_100g_v3
+exit 0

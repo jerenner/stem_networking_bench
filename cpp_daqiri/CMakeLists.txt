@@ -41,6 +41,13 @@ option(STEM_DAQIRI_ENABLE_HDF5 "Enable the RX debug HDF5 writer when HDF5 is ava
 option(STEM_DAQIRI_REQUIRE_HDF5 "Require HDF5 support for parity-capable RX/replay builds" OFF)
 option(STEM_DAQIRI_ENABLE_ZMQ "Enable the RX thinned ZeroMQ output stream" ON)
 option(STEM_DAQIRI_REQUIRE_ZMQ "Require ZeroMQ support for RX builds" OFF)
+# Optional triggered look-back recorder (../lookback/cpp: recorder.cu, kernels.cu, recorder.h,
+# kernels.cuh, lookback.h, engine_core.h; see ../lookback/README.md). OFF by default: the receiver
+# is then built without it, and a config with `lookback.enabled: true` is an error. With it ON the
+# recorder still does nothing unless the receiver YAML has `lookback.enabled: true`.
+option(STEM_DAQIRI_ENABLE_LOOKBACK "Build the triggered look-back recorder into the RX binary" OFF)
+set(STEM_LOOKBACK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lookback/cpp" CACHE PATH
+    "Look-back recorder sources (used when STEM_DAQIRI_ENABLE_LOOKBACK is ON)")
 
 if(STEM_DAQIRI_REQUIRE_HDF5)
   set(STEM_DAQIRI_ENABLE_HDF5 ON CACHE BOOL "Enable HDF5 support" FORCE)
@@ -163,9 +170,32 @@ if(STEM_DAQIRI_BUILD_RX)
   add_executable(stem_daqiri_rx
     rx/stem_rx_main.cpp
     rx/stem_synthetic_source.cu
+    rx/stem_synthetic_spectrum.cu
     rx/stem_aux_output.cpp
     rx/stem_control_server.cpp
+    rx/stem_lookback_tap.cpp
   )
+  if(STEM_DAQIRI_ENABLE_LOOKBACK)
+    if(NOT EXISTS "${STEM_LOOKBACK_DIR}/recorder.cu")
+      message(FATAL_ERROR "STEM_DAQIRI_ENABLE_LOOKBACK is ON but ${STEM_LOOKBACK_DIR}/recorder.cu "
+                          "does not exist; set STEM_LOOKBACK_DIR to the lookback/cpp directory")
+    endif()
+    add_library(stem_lookback STATIC
+      ${STEM_LOOKBACK_DIR}/recorder.cu
+      ${STEM_LOOKBACK_DIR}/kernels.cu
+    )
+    target_include_directories(stem_lookback PUBLIC ${STEM_LOOKBACK_DIR})
+    # No fused multiply-adds, on the GPU or in the host-side trigger engine: the recorder's
+    # spectra and triggers then match its NumPy reference exactly.
+    target_compile_options(stem_lookback PRIVATE
+      $<$<COMPILE_LANGUAGE:CUDA>:-fmad=false -Xcompiler=-ffp-contract=off>
+    )
+    target_link_libraries(stem_lookback PUBLIC CUDA::cudart Threads::Threads)
+    set_target_properties(stem_lookback PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(stem_daqiri_rx PRIVATE stem_lookback)
+    target_compile_definitions(stem_daqiri_rx PRIVATE STEM_DAQIRI_HAVE_LOOKBACK=1)
+    message(STATUS "Look-back recorder from ${STEM_LOOKBACK_DIR} linked into stem_daqiri_rx")
+  endif()
   target_link_libraries(stem_daqiri_rx PRIVATE
     stem_daqiri_common
     daqiri::daqiri

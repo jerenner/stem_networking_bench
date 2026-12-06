@@ -84,6 +84,11 @@ RX, and reported zero DPDK missed, error, or out-of-buffer counters and zero
 sink drops/errors. A long HDS soak and a fresh end-to-end Holoscan comparison
 remain separate follow-up tests.
 
+An optional triggered look-back recorder for `stem_daqiri_rx` lives in
+[`lookback/`](lookback/README.md). It is off by default at build time
+(`STEM_DAQIRI_ENABLE_LOOKBACK=OFF`) and in every shipped config; see
+[`cpp_daqiri/README.md`](cpp_daqiri/README.md).
+
 ## DAQIRI Quick Start
 
 Build daqiri's base image once on the target machine, then build the STEM

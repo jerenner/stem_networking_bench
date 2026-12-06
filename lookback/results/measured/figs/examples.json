@@ -1,0 +1,153 @@
+{
+ "frame": {
+  "dataset": "chip_a",
+  "capture": 150,
+  "frame_in_file": 60,
+  "spectra_row": 60,
+  "electrons": 1202.057646587491,
+  "lane_electrons": 919.5168959796429,
+  "core_electrons": 282.54075060784817
+ },
+ "chip_a_edge": {
+  "statistic": "edge",
+  "frames_per_sample": 32,
+  "onset": 20000,
+  "fire_frame": 20095,
+  "trigger_frame": 20095,
+  "trigger_statistic": "edge",
+  "delay_frames": 95,
+  "delay_ms": 10.376565000000001,
+  "capture": [
+   19839,
+   20223
+  ],
+  "capture_from_change_ms": [
+   -17.585547000000002,
+   24.357621
+  ],
+  "capture_frames": 385,
+  "onset_estimate": 20000,
+  "tuning": {
+   "k": 2.0309834806782283,
+   "h": 3.035199365415241,
+   "k_down": 2.0999606172381893,
+   "h_down": 2.913107417697941,
+   "mu": 0.18268078167334703,
+   "sigma": 0.002950360750359819,
+   "frame": 8191
+  },
+  "baseline": 7.807990780690253,
+  "sigma_band": [
+   7.619603754446685,
+   7.997905275061151
+  ],
+  "reference_cusum_crosses_at": 20095,
+  "h": 3.035199365415241,
+  "axis_top": 5.069892156803585,
+  "dataset": "chip_a",
+  "seed": 1,
+  "event": {
+   "label": "edge_up",
+   "window": [
+    100.0,
+    160.0
+   ],
+   "scale": 1.1,
+   "start": 20000,
+   "end": 32000
+  },
+  "window_share": 0.07827320876310971
+ },
+ "lmto": {
+  "switch": {
+   "statistic": "zlp_pos",
+   "frames_per_sample": 16,
+   "onset": 20000,
+   "fire_frame": 20015,
+   "trigger_frame": 20015,
+   "trigger_statistic": "zlp_pos",
+   "delay_frames": 15,
+   "delay_ms": 1.6384050000000001,
+   "capture": [
+    19759,
+    20143
+   ],
+   "capture_from_change_ms": [
+    -26.323707000000002,
+    15.619461000000001
+   ],
+   "capture_frames": 385,
+   "onset_estimate": 20000,
+   "tuning": {
+    "k": 2.607105135918948,
+    "h": 2.3355312774116994,
+    "k_down": 2.607105135918948,
+    "h_down": 2.3355312774116994,
+    "mu": -0.0377604744963093,
+    "sigma": 0.057535079016722605,
+    "frame": 8191
+   },
+   "baseline": -0.0377604744963093,
+   "sigma_band": [
+    -0.0952955535130319,
+    0.019774604520413304
+   ],
+   "reference_cusum_crosses_at": 20015,
+   "h": 2.3355312774116994,
+   "axis_top": 6.040042247770779
+  },
+  "scan": {
+   "statistic": "loss_260",
+   "frames_per_sample": 128,
+   "onset": 30000,
+   "fire_frame": 31871,
+   "trigger_frame": 31871,
+   "trigger_statistic": "loss_260",
+   "delay_frames": 1871,
+   "delay_ms": 204.363717,
+   "capture": [
+    29920,
+    31999
+   ],
+   "capture_from_change_ms": [
+    -8.73816,
+    218.344773
+   ],
+   "capture_frames": 2080,
+   "onset_estimate": 29952,
+   "tuning": {
+    "k": 0.8449653629798093,
+    "h": 8.242055170701446,
+    "k_down": 0.9193540545315332,
+    "h_down": 7.572587958595237,
+    "mu": 0.021448566461018177,
+    "sigma": 0.002035758112300228,
+    "frame": 8191
+   },
+   "baseline": 0.31412131466410137,
+   "sigma_band": [
+    0.2704783762226234,
+    0.35988778884790096
+   ],
+   "reference_cusum_crosses_at": 31871,
+   "h": 8.242055170701446,
+   "axis_top": 11.126774480446953,
+   "seed": 12,
+   "event": {
+    "label": "loss_up",
+    "window": [
+     250.0,
+     300.0
+    ],
+    "scale": 1.25,
+    "start": 30000,
+    "end": 70000
+   },
+   "bin_eV": [
+    260.0,
+    280.0
+   ],
+   "frames_before_trigger": 1951
+  }
+ }
+}

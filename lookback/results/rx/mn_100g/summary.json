@@ -1,0 +1,266 @@
+{
+ "run": "/home/jrenner/lookback_rx/runs/mn_100g_v3",
+ "title": "Mn L2,3 watch (10 % change), 100 Gb/s synthetic DoEELS stream, one RTX 5060 Ti",
+ "receiver": {
+  "elapsed_s": 30.001691,
+  "packets": 45189120,
+  "frames": 47072,
+  "buckets": 2942,
+  "incomplete": 0,
+  "pool_drops": 0,
+  "max_lag_ms": 3.675,
+  "final_lag_ms": 3.345,
+  "packet_Gbps": 99.989,
+  "completed_Gbps": 99.989,
+  "frames_per_s": 1568.9782285938481
+ },
+ "frames": 47072,
+ "bucket_frames": 16,
+ "ring_buckets": 64,
+ "ring_GB": 8.05306368,
+ "lookback_frames": 896,
+ "lookback_ms": 571.0722963970088,
+ "device_GB": 8.069280384,
+ "pinned_GB": 5.14048,
+ "handoff_to_decision_ms": {
+  "n": 2942,
+  "mean": 3.74283,
+  "p50": 3.73503,
+  "p90": 3.76012,
+  "p99": 3.97207,
+  "max": 4.23658
+ },
+ "bucket_gpu_ms": {
+  "n": 2942,
+  "mean": 2.10416,
+  "p50": 2.10157,
+  "p90": 2.11069,
+  "p99": 2.16797,
+  "max": 2.42038
+ },
+ "ring_copy_ms": {
+  "n": 2942,
+  "mean": 0.630292,
+  "p50": 0.628768,
+  "p90": 0.630816,
+  "p99": 0.672928,
+  "max": 0.68432
+ },
+ "producer_wait_ms": {
+  "n": 2942,
+  "mean": 0.000202092,
+  "p50": 0.00017,
+  "p90": 0.0005,
+  "p99": 0.00056,
+  "max": 0.00093
+ },
+ "learning": {
+  "warmup_frames": 1024,
+  "relearn_frames": 1024,
+  "settle_frames": 16
+ },
+ "false_alarm_budget_frames": 10000000.0,
+ "frames_watched": {
+  "mn_l_fraction": 41888
+ },
+ "expected_false_alarms": 0.0041888,
+ "triggers": 4,
+ "detections": 4,
+ "false_alarms": [],
+ "captures": 4,
+ "capture_frames": 1587,
+ "capture_GB_written": 12.48067584,
+ "staging_waits": 0,
+ "replay_matches_receiver": true,
+ "reference_triggers": 4,
+ "steps": [
+  {
+   "event": "mn_up_15pct",
+   "step": "entry",
+   "frame": 4000,
+   "change": "[636, 660) eV x1.15",
+   "relative_change": {
+    "mn_l_fraction": 0.14957933573209004
+   },
+   "should_trigger": true,
+   "entry_missed": false,
+   "expected_delay_frames": 101.31099761824832,
+   "captured": true,
+   "trigger_frame": 4103,
+   "statistic": "mn_l_fraction",
+   "rule": "cusum",
+   "delay_frames": 103,
+   "delay_ms": 65.64781978670972,
+   "onset_error_frames": 16
+  },
+  {
+   "event": "mn_up_15pct",
+   "step": "exit",
+   "frame": 7000,
+   "change": "[636, 660) eV x1.15",
+   "relative_change": {
+    "mn_l_fraction": -0.13011658359084277
+   },
+   "should_trigger": true,
+   "entry_missed": false,
+   "expected_delay_frames": 97.13017507504331,
+   "captured": true,
+   "trigger_frame": 7119,
+   "statistic": "mn_l_fraction",
+   "rule": "cusum",
+   "delay_frames": 119,
+   "delay_ms": 75.84553936522774,
+   "onset_error_frames": -32
+  },
+  {
+   "event": "o_down_15pct",
+   "step": "entry",
+   "frame": 13000,
+   "change": "[532, 575) eV x0.85",
+   "relative_change": {
+    "mn_l_fraction": 7.511640751811655e-05
+   },
+   "should_trigger": false,
+   "entry_missed": false,
+   "expected_delay_frames": null,
+   "captured": false
+  },
+  {
+   "event": "o_down_15pct",
+   "step": "exit",
+   "frame": 16000,
+   "change": "[532, 575) eV x0.85",
+   "relative_change": {
+    "mn_l_fraction": -7.511076546729001e-05
+   },
+   "should_trigger": false,
+   "entry_missed": false,
+   "expected_delay_frames": null,
+   "captured": false
+  },
+  {
+   "event": "mn_up_5pct",
+   "step": "entry",
+   "frame": 22000,
+   "change": "[636, 660) eV x1.05",
+   "relative_change": {
+    "mn_l_fraction": 0.04986147449998768
+   },
+   "should_trigger": true,
+   "entry_missed": false,
+   "expected_delay_frames": 1207.6795229687364,
+   "captured": false
+  },
+  {
+   "event": "mn_up_5pct",
+   "step": "exit",
+   "frame": 25000,
+   "change": "[636, 660) eV x1.05",
+   "relative_change": {
+    "mn_l_fraction": -0.04749338432838002
+   },
+   "should_trigger": false,
+   "entry_missed": true,
+   "expected_delay_frames": null,
+   "captured": false
+  },
+  {
+   "event": "mn_down_10pct",
+   "step": "entry",
+   "frame": 31000,
+   "change": "[636, 660) eV x0.9",
+   "relative_change": {
+    "mn_l_fraction": -0.09972803720050627
+   },
+   "should_trigger": true,
+   "entry_missed": false,
+   "expected_delay_frames": 155.15462180681507,
+   "captured": true,
+   "trigger_frame": 31103,
+   "statistic": "mn_l_fraction",
+   "rule": "cusum",
+   "delay_frames": 103,
+   "delay_ms": 65.64781978670972,
+   "onset_error_frames": 0
+  },
+  {
+   "event": "mn_down_10pct",
+   "step": "exit",
+   "frame": 34000,
+   "change": "[636, 660) eV x0.9",
+   "relative_change": {
+    "mn_l_fraction": 0.11077545599708682
+   },
+   "should_trigger": true,
+   "entry_missed": false,
+   "expected_delay_frames": 175.771820997288,
+   "captured": true,
+   "trigger_frame": 34239,
+   "statistic": "mn_l_fraction",
+   "rule": "cusum",
+   "delay_frames": 239,
+   "delay_ms": 152.32843620411285,
+   "onset_error_frames": -32
+  }
+ ],
+ "tunings": [
+  {
+   "frame": 1023,
+   "statistic": "mn_l_fraction",
+   "change": 0.1,
+   "k": 0.5194930088964687,
+   "h": 12.419510852393213,
+   "mu": 0.0003381552502685948,
+   "sigma": 3.254666034745299e-05,
+   "frames_per_sample": 8,
+   "delay_frames": 194.39006091682631
+  },
+  {
+   "frame": 5143,
+   "statistic": "mn_l_fraction",
+   "change": 0.1,
+   "k": 0.5947165101453783,
+   "h": 10.928515659174879,
+   "mu": 0.000391158287444865,
+   "sigma": 3.2886113027974157e-05,
+   "frames_per_sample": 8,
+   "delay_frames": 151.38344722126817
+  },
+  {
+   "frame": 8159,
+   "statistic": "mn_l_fraction",
+   "change": 0.1,
+   "k": 0.5884628533063546,
+   "h": 11.039081691182371,
+   "mu": 0.00034092274985318027,
+   "sigma": 2.8967227747483272e-05,
+   "frames_per_sample": 8,
+   "delay_frames": 154.37386831101287
+  },
+  {
+   "frame": 32143,
+   "statistic": "mn_l_fraction",
+   "change": 0.1,
+   "k": 0.4972123520970285,
+   "h": 12.940130324052488,
+   "mu": 0.0003048194903835086,
+   "sigma": 3.0652847731749894e-05,
+   "frames_per_sample": 8,
+   "delay_frames": 210.7835741138538
+  },
+  {
+   "frame": 35279,
+   "statistic": "mn_l_fraction",
+   "change": 0.1,
+   "k": 0.5200911995732391,
+   "h": 12.406097991246952,
+   "mu": 0.0003397770971241353,
+   "sigma": 3.266514578625244e-05,
+   "frames_per_sample": 8,
+   "delay_frames": 193.97719260874547
+  }
+ ],
+ "gpu_util_mean_pct": 48.0,
+ "gpu_mem_used_MiB_max": 8958.0,
+ "gpu_power_mean_W": 71.53683333333332
+}
