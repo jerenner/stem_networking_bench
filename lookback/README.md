@@ -137,6 +137,7 @@ lookback/
   lookback_py/menu_sim.py     spectrum-level simulation of a menu (no GPU)
   lookback_py/engine_check.py compares the C++ engine with the Python reference
   lookback_py/menu_eval.py rx_menu_eval.py   per-change-point table, figures, summary for a run or a simulation
+  lookback_py/rx_compare.py   compares two receiver runs (counters, triggers, captures, per-frame dumps)
   lookback_py/rx_menu_calibrate.py   false alarms against the budget: replays a quiet run at several budgets
   results/menu_sim/           simulated demonstration run and quiet run
   results/rx/menu_100g, menu_quiet_max, menu_cost, s2_regress   the step 2 receiver runs
@@ -1188,6 +1189,7 @@ GPU=0 scripts/run_rx_lookback.sh configs/rx/rx_menu_100g.yaml ~/lookback_rx/mode
 ```
 
 - **A menu** is a JSON file with `watch`, `scan`, `coincidence`, `veto`, `periodic` and `capture` entries; `configs/menus/demo.json` has one of each.
+- **One receiver run against another:** `rx_compare.py REFERENCE_RUN RUN [OUT.json]` compares counters, triggers, signals, tunings, capture windows and the per-frame dumps of two run directories (used for `results/rx/merge_check`).
 - **Engine check on recorded features:** `cpp/engine_test PLAN_DIR FEATURES.f64 OUT.json`, then `engine_check.py --plan PLAN_DIR --features FEATURES.f64 --cpp OUT.json`.
 - **False alarms against the budget:** `rx_menu_calibrate.py --run QUIET_RUN --engine-test cpp/engine_test --out OUT_DIR [--budgets 1e4,3e4,...]`, on a run without events made with `lookback.dump_extra: true`. `rx_model.py --false-alarm-frames N` builds a plan at another budget.
 - `run_rx_lookback.sh` empties the capture folder it is given before the run.

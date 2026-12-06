@@ -1,0 +1,157 @@
+{
+ "reference": "menu_100g",
+ "run": "merge_check_on",
+ "counters": {
+  "frames": {
+   "reference": 47072,
+   "run": 47072,
+   "same": true
+  },
+  "buckets": {
+   "reference": 2942,
+   "run": 2942,
+   "same": true
+  },
+  "gaps": {
+   "reference": 0,
+   "run": 0,
+   "same": true
+  },
+  "triggers": {
+   "reference": 51,
+   "run": 51,
+   "same": true
+  },
+  "captures": {
+   "reference": 10,
+   "run": 10,
+   "same": true
+  },
+  "capture_frames": {
+   "reference": 3526,
+   "run": 3526,
+   "same": true
+  },
+  "capture_bytes_written": {
+   "reference": 27729592320,
+   "run": 27729592320,
+   "same": true
+  },
+  "fires": {
+   "reference": 143,
+   "run": 143,
+   "same": true
+  },
+  "engine_mismatches": {
+   "reference": 0,
+   "run": 0,
+   "same": true
+  },
+  "hot_overflows": {
+   "reference": 0,
+   "run": 0,
+   "same": true
+  },
+  "event_overflows": {
+   "reference": 0,
+   "run": 0,
+   "same": true
+  },
+  "staging_waits": {
+   "reference": 0,
+   "run": 0,
+   "same": true
+  },
+  "statistics": {
+   "reference": 105,
+   "run": 105,
+   "same": true
+  }
+ },
+ "lists": {
+  "trigger_list": {
+   "reference": 51,
+   "run": 51,
+   "identical_entries": 51,
+   "non_float_fields_differing": 0,
+   "largest_relative_float_difference": 0.0
+  },
+  "capture_list": {
+   "reference": 10,
+   "run": 10,
+   "identical_entries": 0,
+   "non_float_fields_differing": 0,
+   "largest_relative_float_difference": 0.010204432140921997
+  },
+  "signals": {
+   "reference": 143,
+   "run": 143,
+   "identical_entries": 143,
+   "non_float_fields_differing": 0,
+   "largest_relative_float_difference": 0.0
+  },
+  "tunings": {
+   "reference": 247,
+   "run": 247,
+   "identical_entries": 247,
+   "non_float_fields_differing": 0,
+   "largest_relative_float_difference": 0.0
+  }
+ },
+ "dumps": {
+  "captures.json": {
+   "bytes": 7565,
+   "identical": false
+  },
+  "delta.f64": {
+   "bytes": 376576,
+   "identical": true
+  },
+  "extra.f64": {
+   "bytes": 37657600,
+   "identical": true
+  },
+  "hot.u32": {
+   "bytes": 188288,
+   "identical": true
+  },
+  "proj.f64": {
+   "bytes": 4142336,
+   "identical": true
+  },
+  "signals.json": {
+   "bytes": 49402,
+   "identical": true
+  },
+  "triggers.json": {
+   "bytes": 17483,
+   "identical": true
+  },
+  "tunings.json": {
+   "bytes": 83576,
+   "identical": true
+  }
+ },
+ "timing_p50_ms": {
+  "handoff_to_decision_ms": {
+   "reference": 3.94015,
+   "run": 3.94303
+  },
+  "bucket_gpu_ms": {
+   "reference": 2.26147,
+   "run": 2.26774
+  },
+  "ring_copy_ms": {
+   "reference": 0.628768,
+   "run": 0.628768
+  },
+  "bucket_reduce_ms": {
+   "reference": 2.11046,
+   "run": 2.11459
+  },
+  "bucket_trigger_ms": {
+   "reference": 0.13312,
+   "run": 0.13312
+  }
+ }
+}

@@ -1,0 +1,71 @@
+%YAML 1.2
+---
+# Trigger menu inside the receiver: one synthetic receiver at 100 Gb/s on one GPU, with the demonstration
+# menu (configs/menus/demo.json through lookback_py/rx_model.py --menu): a window fraction, a jump ratio,
+# an edge position, a white-line ratio, a template match, a scan of 400-800 eV, a coincidence, a veto and
+# a periodic capture. Five scheduled changes exercise them. The trigger engine runs on the GPU; with
+# engine "both" the host runs it too and every difference is counted. Mounts
+# (scripts/run_rx_lookback.sh): /model (rx_model.py output), /captures, /out.
+source: "synthetic"
+num_receivers: 1
+
+synthetic:
+  mode: "packet"
+  gpu_device: 0
+  rate_mode: "limited"
+  target_gbps_per_receiver: 100.0
+  duration_seconds: 30.0
+  packets_per_burst: 16384
+  payload_pattern: "spectrum"
+  validate_output: false
+  report_interval_seconds: 5.0
+  spectrum:
+    model_dir: "/model/model"
+    seed: 1
+    events:
+      # Mn L2,3 window up 15 %: the fraction and the jump ratio see it, the scan finds 636-660 eV.
+      - {label: mn_up_15pct, start_frame: 4000, frames: 3000, window_eV: [636.0, 660.0], scale: 1.15}
+      # O K down 25 %: no named watch covers it; only the scan can find it.
+      - {label: o_down_25pct, start_frame: 10000, frames: 3000, window_eV: [532.0, 575.0], scale: 0.75}
+      # Mn valence change (L3 1.5 eV lower, L3/L2 2.5 -> 4): template, edge position, white-line ratio.
+      - {label: mn_reduced, start_frame: 16000, frames: 3000, scene: 2}
+      # Thickness up 13 %: every core-loss fraction rises. The thickness statistic vetoes them.
+      - {label: thicker, start_frame: 22000, frames: 5000, scene: 1}
+      # Mn L2,3 window rising slowly to +12 % over 8,000 frames: too slow for the CUSUM, caught as drift.
+      - {label: mn_ramp_12pct, start_frame: 31000, frames: 12000, window_eV: [636.0, 660.0], scale: 1.12, ramp_frames: 8000}
+
+stem_rx:
+  frames_per_tensor: 16
+  expected_source_mask: 255
+  header_size: 42
+  payload_size: 8192
+  gpu_header_extract: true
+  tile_duplicate_prefix_to_simulate_payload: false
+  batch_close_slack_packets: 512
+
+processor:
+  noop: true
+
+writer:
+  noop: true
+burst_writer:
+  enabled: false
+thinned_stream:
+  enabled: false
+control:
+  enabled: false
+
+lookback:
+  enabled: true
+  plan_dir: "/model/plan"
+  capture_dir: "/captures"
+  dump_dir: "/out/dump"
+  dump_spectra: false
+  dump_extra: true
+  engine: "both"
+  report_path: "/out/lookback_report.json"
+  ring_buckets: 64
+  result_ring_buckets: 512
+  staging_buckets: 40
+  max_inflight: 8
+  copy_piece_frames: 1

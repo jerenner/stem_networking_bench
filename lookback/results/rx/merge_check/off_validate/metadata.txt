@@ -1,0 +1,9 @@
+start_utc=2026-12-06T20:29:28Z
+host=laguar
+gpu=0
+image=stem_daqiri:synthetic-amd64 sha256:eaee99f8b169f402f27084412bfa75c0647d87220743a441ea9493ca48377354
+binary_sha256=8451bd2b38983c5f6d476448939b157fedc8f9606b01b90d4a8ab7eb8e3047c6
+model=/home/jrenner/lookback_rx/model_menu
+captures=/home/jrenner/lookback_rx/runs/merge_check_off_dot_validate/captures
+4.0K	/home/jrenner/lookback_rx/runs/merge_check_off_dot_validate/captures
+exit 0

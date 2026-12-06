@@ -14,6 +14,7 @@ Each folder holds the evaluation (`summary.md`, `summary.json`, figures). Most a
 | `menu_100g/` | 100 Gb/s, 30 s, the demonstration menu (6 named statistics, 99-bin scan, coincidence, veto, periodic); five events | each kind of change caught by its own quantity; thickness vetoed; menu cost |
 | `menu_quiet_max/` | 300 s at the maximum rate, full menu, no events; replayed at four budgets | false alarms of the menu against the budget |
 | `menu_cost/` | menu at the maximum rate (GPU and host engine, and the step 1 plan for comparison); menu at 100 Gb/s with the host engine and with corrections (logs and reports only) | throughput and GPU time of the menu |
+| `merge_check/` | after the move into this repository: `menu_100g` repeated with the merged build; default build with the recorder off (reports, configs, `summary.md`) | identical triggers, captures and per-frame values; nothing changes with the recorder off |
 
 The evaluations were made by `lookback_py/rx_evaluate.py`, `rx_calibrate.py` and `rx_delays.py`; those of the menu runs by `rx_menu_eval.py` and `rx_menu_calibrate.py`. Captured raw frames stay on laguar under `/data/lookback_rx/` and are not copied here.
 
