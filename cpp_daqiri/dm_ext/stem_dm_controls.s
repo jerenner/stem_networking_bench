@@ -94,18 +94,10 @@ class STEMDAQControlPalette : UIFrame
     }
 
     // DM calls this when the palette window is closed (X): stop the timer at once, so no tick runs on a closed window
-    // ("Attempt to dispatch method of a null tag group"), and stop the viewer.
+    // ("Attempt to dispatch method of a null tag group"). The viewer is stopped by the destructor, as before.
     void AboutToCloseDocument(object self, number verify)
     {
         self.StopTick();
-        self.RequestViewerStop();
-    }
-
-    // Safety net for the timer: once the window is gone its fields are gone; then stop quietly instead of failing.
-    number PaletteIsOpen(object self)
-    {
-        taggroup field = self.LookupElement("status-engine");
-        return field.TagGroupIsValid();
     }
 
     void QueueCommand(object self, string command)
@@ -391,15 +383,8 @@ class STEMDAQControlPalette : UIFrame
         self.QueueCommand("ops_load_archived_dark");
     }
 
-    void OnTick(object self)
+    void TickBody(object self)
     {
-        if (tickTask == 0) return;
-        if (!self.PaletteIsOpen())
-        {
-            self.StopTick();
-            self.RequestViewerStop();
-            return;
-        }
         self.RefreshStatus();
         self.RefreshMode();
         self.RefreshDark();
@@ -427,6 +412,21 @@ class STEMDAQControlPalette : UIFrame
         }
         else
             OKDialog(text);
+    }
+
+    void OnTick(object self)
+    {
+        if (tickTask == 0) return;
+        // A tick that fails (fields gone after the window closed) stops the timer quietly instead of showing an error.
+        try
+        {
+            self.TickBody();
+        }
+        catch
+        {
+            self.StopTick();
+            break;
+        }
     }
 
     void StoreVisualization(object self)
