@@ -1,0 +1,8 @@
+show clock
+show interfaces ethernet 49/1 counters queue
+show interfaces ethernet 47/1 counters queue
+show interfaces ethernet 53/1 counters queue
+show interfaces ethernet 51/1 counters queue
+show interfaces counters discards
+show interfaces counters errors
+show mac address-table | include 3c6d

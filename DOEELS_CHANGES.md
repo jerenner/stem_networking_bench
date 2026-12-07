@@ -1,0 +1,85 @@
+# DoEELS site changes (LBNL, 2026-10-29 .. 2026-11-24)
+
+This branch is the code that runs the DoEELS camera at the installation site (HTG-940
+"TLBBTC" firmware, master board only since 2026-11-08, receiver on igx-daq2).
+It starts from `jerenner/stem_networking_bench` at **e9eed50** (2026-10-30) and adds
+~100 commits. Josh's later commits 50f8704, 83eab8f, b6fd1eb (instrument emulator
+docs, triggered look-back recorder) are **not merged**; a trial merge conflicts only
+in `cpp_daqiri/gui/stem_daq_gui.py` (the receiver files merge textually, but the
+result has not been built or tested).
+
+Each item below names the main files; `git log --reverse e9eed50..` has the detail.
+"Deployed" means running at the site; "untested" means written and unit-tested
+offline only.
+
+## Receiver (`cpp_daqiri/rx`, `common`) - deployed as image `stem_daqiri:remap` on igx-daq2
+
+| Feature | Files | Status |
+|---|---|---|
+| Cumulative product: float64 GPU running sum of the per-bucket sums, image part `cumulative` + `accumulation{epoch,buckets,frames,effective_frames,stage}` metadata, runtime restart | rx/stem_rx_main.cpp, rx/stem_aux_output.* (paths under cpp_daqiri/) | deployed 11-05 |
+| Bad-pixel filter: stage `raw_filtered`; on RTL ADC channels 3/7 replaces words with `(v & 0x7F) == 0x7C` that differ from the neighbour median (JESD /K28.3/ /K28.7/ character-replacement leak, see below); flagged samples set to 0 after dark subtraction | common/stem_kernels.cu, scripts/make_bad_pixel_mask.py, scripts/bad_pixel_filter_ref.py | deployed 11-07 (threshold 0) |
+| BLR window fix: baseline used rows 0..29 / 994..1023, which include the pattern and meta rows; now rows 2..31 / 992..1021 (`processor.blr_edge_skip_rows`, default 2) | common/stem_kernels.cu, tests/test_sample_kernels.py | deployed 11-11 |
+| Burst numbering: persisted `{capture}` counter shared by all receivers of a process, never overwrites (`H5F_ACC_EXCL`, `_dupN`), `next_capture_number` in state, `capture_index_base` on arm | rx/stem_capture_counter.h, tests/test_capture_counter.cpp | deployed 11-11; cross-host untested |
+| Sensor remap in the tile gather (site map `10c-site1-H5`, LBNL map `10c`, `none`): column LUT + per-column vertical flip, mask files remapped at load, `sensor_remap{name,enabled,hash}` in state, burst attrs and thinned metadata | common/stem_sensor_remap.h, configs/sensor_remaps.json, cpp_daqiri/scripts/make_receiver_remap.py | deployed 11-12 |
+| Float mode (`processor.always_float`, `burst_writer.any_stage`): dark and BLR always available, runtime `set_runtime {"processor": {subtract_dark_frame, apply_blr_correction, dark_frame_path}}`, burst file dtype chosen per capture (int16 raw stages, float32 others), `processing_state` attr | rx/stem_rx_main.cpp, rx/stem_aux_output.* | deployed 11-12 |
+| Dark metadata check: refuses a runtime dark whose `dark_meta_json.sensor_remap` differs from the active map unless `"force": true` | rx/stem_rx_main.cpp | deployed 11-12 |
+
+## Supervisor (`cpp_daqiri/supervisor`) - deployed
+
+- `RestartGuard`: snapshot of each child config, promoted to "last good" after 20 s; a child
+  that dies early is restarted with the last good config; `state.supervisor.restart_guard`.
+- Saved settings: last good config persisted to `STEM_DAQIRI_LAST_GOOD_CONFIG`
+  (`/data/.runtime_state.yaml` at the site) and restored over the base YAML at container start
+  (not when the base YAML is newer, a fresh marker exists, or `FRESH` is set).
+- Builds and tests on macOS without CUDA (`tests/supervisor_e2e/`, 11 scenarios).
+
+## Qt GUI (`cpp_daqiri/gui`) - deployed on the site PC
+
+- FPGA boards tab: slow control over SSH, Full bring-up (NetBooter power cycle optional,
+  ADC resync, auto mask, receiver tile sync, Align frames, Take dark afterwards),
+  Master-only mode, status badges.
+- Camera control through the instrument service (power up/down, ADC resync, abort).
+- Take dark (timestamped archive + `index.jsonl`), Load archived dark, dark mismatch warnings.
+- Acquisition modes (`scripts/acquisition_modes.py`): raw bursts / processed bursts / live only /
+  dark acquisition, one confirm dialog, chained runtime requests.
+- Capture sets (`scripts/capture_set.py`): N bursts per stage with a JSON manifest.
+- Cumulative tab, column profile + cumulative profile tabs, Save cumulative.
+- Column maps (`gui/sensor_column_map.json`); ignored when the receiver remaps.
+- Guards: refuses restart payloads the receiver would reject; restart-guard notices.
+- Separate demo launcher `gui/stem_daq_gui_demo.py` (top half only, master-only operation).
+
+## DigitalMicrograph extension (`cpp_daqiri/dm_ext`) - in progress, not deployed
+
+Goal: everything the Qt GUI does, inside DM (native DM images; DM-script palette
+`stem_dm_controls.s`; long multi-step jobs in an ops sidecar process running DM's own Python).
+Done and checked in DM (Windows VM) against `gui/mock_stem_daq.py`: no double mapping with the
+receiver remap, Acquisition mode tab, cumulative image + profiles, Dark tab. Committed but not yet
+checked in DM: capture set + burst counter. Not ported yet: FPGA boards tab, Align, Apply-on-restart
+tab, camera gain words. 93 tests: see `dm_ext/test_dm_*.py`. VM helpers in `dm_ext/vm/`.
+
+## Other scripts
+
+- `scripts/fpga/`: board slow control, coarse alignment, full bring-up, liveness logger.
+- `scripts/align/find_pattern_rows.py`: fine alignment from the pattern rows (undoes the receiver remap).
+- `scripts/netbooter.py`: NetBooter NP-02(B) AC switch client (outlet status string is reversed).
+- `scripts/zlp_sweep/`, `site/maps/`: column-map measurements from ZLP line scans, receiver-frame maps.
+- `site/`: site description files (`daq_111.json` = site network 192.168.111.0/24).
+- `site/windows_tools/`: snapshot of the PC operator tools (see its README).
+
+## Findings that matter for the receiver
+
+- Single-pixel "dots" on RTL channels 3 and 7 are the ADS52J90 JESD character replacement
+  (reg 0x49 = 0x1804 written by the camera's `sensor_adc_config.sh`) passing through the FPGA
+  JESD receiver. A firmware build with `ENABLE_CHAR_REPLACE => 1` is in preparation; the software
+  filter can then be switched off.
+- Receiver 1 loses ~3.5 % of every bucket at the Arista egress queue of its port (Et47/1); not a
+  receiver bug, not fixed. Zero-filled tiles then enter the cumulative as -dark.
+- The firmware 100G link stopped 21,836 s (6 h 04 min) after configuration; cause found in the
+  firmware (periodic CMAC register write colliding with the status read sweep), fixed build pending.
+
+## Not done / known open items
+
+- Merge with Josh's commits after e9eed50 (see top).
+- igx-daq (second IGX) still runs an older image; cross-host burst numbering untested.
+- Two-board operation with the remap untested (slave HTG board is broken).
+- Qt tests that need PySide6 (`gui/test_restart_tab.py`) were run only partially.

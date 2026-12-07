@@ -38,3 +38,7 @@ cpp_daqiri/benchmarks/sweep_*/
 cpp_daqiri/benchmarks/logs_tx_*/
 cpp_daqiri/benchmarks/logs_rx_*/
 cpp_daqiri/benchmarks/logs_*.driver.log
+
+# DM extension: local VM test outputs and capture-set manifests
+cpp_daqiri/dm_ext/vm/vm_setup_results.txt
+cpp_daqiri/dm_ext/capture_sets/

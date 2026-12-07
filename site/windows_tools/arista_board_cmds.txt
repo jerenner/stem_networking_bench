@@ -1,0 +1,8 @@
+show clock
+show interfaces status
+show interfaces counters errors
+show interfaces counters discards
+show interfaces counters rates
+show mac address-table vlan 300
+show interfaces transceiver
+show lldp neighbors

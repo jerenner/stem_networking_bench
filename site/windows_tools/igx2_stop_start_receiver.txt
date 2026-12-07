@@ -1,0 +1,11 @@
+Paste into the ssh terminal on igx-daq2. One block at a time, wait for each to finish.
+Each block is ONE line (the sudo prompt can swallow extra lines of a multi-line paste).
+
+=== BLOCK 1: type the sudo password now (nothing else happens) ===
+sudo -v
+
+=== BLOCK 2: clean stop of the receiver supervisor (= Ctrl+C), waits up to 20 s, then shows what is left. Expect "no stem_daqiri processes" and "ports free". ===
+C=$(sudo docker ps -q --filter ancestor=stem_daqiri:burst-zmq); if [ -n "$C" ]; then echo "stopping $C"; sudo docker kill --signal=INT $C; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 2; [ -z "$(sudo docker ps -q --filter ancestor=stem_daqiri:burst-zmq)" ] && break; done; else echo "no supervisor container running"; fi; echo "--- after:"; ps -eo pid,etime,comm | grep stem_daqiri | grep -v grep || echo "no stem_daqiri processes"; ss -ltn | grep -E ':(5556|5557) ' || echo "ports 5556/5557 free"
+
+=== BLOCK 3: ONLY after block 2 shows everything gone: start again inside tmux (survives window closing). Sudo password may be asked again; when it is up press Ctrl+B then D ===
+tmux new -s rx ~/claude_work/run_supervisor_doeels
