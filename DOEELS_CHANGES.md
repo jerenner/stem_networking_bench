@@ -45,6 +45,8 @@ offline only.
   state `camera.zlp_gain` = last words SENT (the camera is not read back). Controls in the Qt Camera tab and the
   DM palette (HIGH / LOW / six custom words); no ADC resync after Apply. Default via YAML
   `instrument.doeels.settings.zlp_gain_words`. Shared helpers in `scripts/zlp_gain.py`.
+  Take dark (Qt and DM) stores the gain last sent in `dark_meta.context.zlp_gain`; `receiver_ops.dark_mismatches`
+  warns when the gain last sent differs from the dark's (no warning when either side is unknown).
 - Take dark (timestamped archive + `index.jsonl`), Load archived dark, dark mismatch warnings.
 - Acquisition modes (`scripts/acquisition_modes.py`): raw bursts / processed bursts / live only /
   dark acquisition, one confirm dialog, chained runtime requests.

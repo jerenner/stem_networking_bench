@@ -266,6 +266,36 @@ class DarkMismatchTest(unittest.TestCase):
         self.assertIn("sensor map", ro.dark_mismatches(self.META, self.state(remap="10c-site1-H5"))[0])
         self.assertIn("with 30 tiles, the receiver expects 60", ro.dark_mismatches(self.META, self.state(tiles=60))[0])
 
+    @staticmethod
+    def with_gain(state, words, ok=True):
+        state["instrument"] = {"camera": {"zlp_gain": {"words": words, "ok": ok, "source": "set_gain", "sent_at": 1.7e9}}}
+        return state
+
+    def test_zlp_gain_difference_is_reported(self):
+        import zlp_gain
+        high, low = [0] * 6, [0xFFFFFFFF] * 6
+        dark_ctx = zlp_gain.dark_context(self.with_gain(self.state(), high))
+        self.assertEqual((dark_ctx["words"], dark_ctx["label"]), (high, "HIGH (all 0)"))
+        meta = dict(self.META, context=dict(self.META["context"], zlp_gain=dark_ctx))
+        self.assertEqual(ro.dark_mismatches(meta, self.with_gain(self.state(), high)), [])
+        text = ro.dark_mismatches(meta, self.with_gain(self.state(), low))
+        self.assertEqual(len(text), 1)
+        self.assertIn("ZLP gain HIGH (all 0)", text[0])
+        self.assertIn("LOW (all 0xFFFFFFFF)", text[0])
+
+    def test_zlp_gain_unknown_on_either_side_is_not_compared(self):
+        import zlp_gain
+        high, low = [0] * 6, [0xFFFFFFFF] * 6
+        old_dark = self.META  # taken before gains were recorded
+        self.assertEqual(ro.dark_mismatches(old_dark, self.with_gain(self.state(), low)), [])
+        unknown = zlp_gain.dark_context(self.state())  # no instrument block (service off) -> words None
+        self.assertIsNone(unknown["words"])
+        meta = dict(self.META, context=dict(self.META["context"], zlp_gain=unknown))
+        self.assertEqual(ro.dark_mismatches(meta, self.with_gain(self.state(), low)), [])
+        meta = dict(self.META, context=dict(self.META["context"], zlp_gain={"words": high}))
+        self.assertEqual(ro.dark_mismatches(meta, self.state()), [])  # gain unknown now (not sent since service start)
+        self.assertEqual(ro.dark_mismatches(meta, self.with_gain(self.state(), low, ok=False)), [])  # failed send
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,7 @@ for sub in ("scripts", os.path.join("scripts", "fpga"), os.path.join("scripts", 
         sys.path.insert(0, candidate)
 
 import capture_set  # noqa: E402
+import zlp_gain  # noqa: E402  (ZLP gain in force, stored in the dark metadata)
 import receiver_ops  # noqa: E402
 import tile_ids  # noqa: E402
 
@@ -359,7 +360,8 @@ class OpsService:
             tiles = (state.get("effective_config", {}).get("stem_rx") or {}).get("expected_tile_ids")
             context = {"tile_ids": tiles if isinstance(tiles, list) else None, "master_only": None,
                        "subtract_dark_frame": bool(proc.get("subtract_dark_frame")),
-                       "apply_blr_correction": bool(proc.get("apply_blr_correction"))}
+                       "apply_blr_correction": bool(proc.get("apply_blr_correction")),
+                       "zlp_gain": zlp_gain.dark_context(state)}
             receivers = int(state.get("effective_config", {}).get("num_receivers", 2))
             baseline = int(burst["stats"]["captures_written"])
             saved = {key: burst[key] for key in BURST_KEYS if key in burst}

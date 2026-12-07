@@ -95,6 +95,23 @@ def status_text(instrument: dict) -> str:
     return text
 
 
+def sent_words(state: dict):
+    """Last ZLP gain words sent by the instrument service, from a supervisor get_state (None = unknown / no service)."""
+    gain = (((state or {}).get("instrument") or {}).get("camera") or {}).get("zlp_gain") or {}
+    words = gain.get("words")
+    if not isinstance(words, list) or len(words) != WORDS or gain.get("ok") is False:
+        return None
+    return [int(w) for w in words]
+
+
+def dark_context(state: dict) -> dict:
+    """Entry for the dark's metadata context: the gain in force when the dark was taken (words None = unknown)."""
+    gain = (((state or {}).get("instrument") or {}).get("camera") or {}).get("zlp_gain") or {}
+    words = sent_words(state)
+    return {"words": words, "label": label(words) if words is not None else "unknown",
+            "source": gain.get("source", ""), "sent_at": gain.get("sent_at"), "read_back": bool(gain.get("read_back"))}
+
+
 def confirm_text(words) -> str:
     return ("Send ZLP gain {} to the camera head?\n\n  dsh gain {}\n\nOnly the gain line is sent (no ADC resync). "
             "Take a new dark afterwards: the dark taken at another gain will not match.").format(

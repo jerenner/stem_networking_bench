@@ -13,6 +13,8 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+import zlp_gain  # same folder (scripts/): the ZLP gain last sent, for the dark comparison
+
 
 def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
                            sensor_maps_available: list[str] | None = None) -> list[str]:
@@ -107,6 +109,11 @@ def dark_mismatches(meta: dict | None, state: dict) -> list[str]:
     if meta.get("sensor_remap") is not None and map_dark != map_now:
         out.append(f"the dark was taken with sensor map '{map_dark}', the receiver uses '{map_now}' now: pixel order differs")
     ctx = meta.get("context") or {}
+    gain_dark = (ctx.get("zlp_gain") or {}).get("words")
+    gain_now = zlp_gain.sent_words(state)
+    if isinstance(gain_dark, list) and gain_now is not None and list(gain_dark) != gain_now:
+        out.append(f"the dark was taken with ZLP gain {zlp_gain.label(gain_dark)}, the gain last sent to the camera is "
+                   f"{zlp_gain.label(gain_now)}: ZLP baselines differ")
     tiles_dark = ctx.get("tile_ids")
     root = state.get("effective_config") or {}
     tiles_now = (root.get("stem_rx") or {}).get("expected_tile_ids")
