@@ -128,6 +128,8 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("ops-op-error", STEMReadString(ops + "OperationError", ""));
         self.DLGValue("ops-plan", STEMReadString(ops + "Plan", ""));
         self.DLGValue("ops-message", STEMReadString(ops + "Message", ""));
+        // read-only, so refreshed every tick (the editable camera fields stay in ReloadSettings)
+        self.DLGValue("gain-status", STEMReadString(STEMRoot() + ":Control:Camera:ZlpGainText", "ZLP gain: not reported yet"));
     }
 
     void ReloadSettings(object self)
