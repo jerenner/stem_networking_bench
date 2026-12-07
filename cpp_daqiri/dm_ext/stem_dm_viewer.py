@@ -88,21 +88,65 @@ except Exception as error:  # pragma: no cover - only when the repo's scripts/ f
     MODES_IMPORT_ERROR = error
 
 
+IMAGE_KEY_TAG = "STEM DAQ Viewer:Key"          # in each image's own tags: which window it is (e.g. "rx0 sum")
+IMAGE_ID_ROOT = "STEM DAQ:Viewer:ImageID"       # persistent tags: key -> DM image ID, to find the window again
+
+
+def _reusable_image(dm_module, key, shape):
+    """The still-open image this viewer made for `key` in an earlier run, or None.
+
+    Reused only when the remembered ID still names an image whose own key tag matches and whose size is the same
+    (IDs restart with DM, so the key tag guards against picking up an unrelated image). Any DM API problem -> None
+    (a new window, as before)."""
+    try:
+        found, image_id = dm_module.GetPersistentTagGroup().GetTagAsLong(IMAGE_ID_ROOT + ":" + key)
+        if not found:
+            return None
+        image = dm_module.FindImageByID(int(image_id))
+        if image is None or (hasattr(image, "IsValid") and not image.IsValid()):
+            return None
+        found, tagged = image.GetTagGroup().GetTagAsString(IMAGE_KEY_TAG)
+        if not found or tagged != key:
+            return None
+        if tuple(image.GetNumArray().shape) != tuple(shape):
+            return None
+        return image
+    except Exception:  # noqa: BLE001 - older DM Python API or closed window: just make a new one
+        return None
+
+
+def _remember_image(dm_module, key, image):
+    try:
+        image.GetTagGroup().SetTagAsString(IMAGE_KEY_TAG, key)
+        dm_module.GetPersistentTagGroup().SetTagAsLong(IMAGE_ID_ROOT + ":" + key, int(image.GetID()))
+    except Exception:  # noqa: BLE001 - without it the next run simply opens new windows
+        pass
+
+
 class DMImageWindow(object):
     """One persistent DigitalMicrograph image and its mapped NumPy storage."""
 
-    def __init__(self, dm_module, title, array):
-        # Decoded ZeroMQ arrays are views over immutable message bytes. DM's
-        # CreateImage requires an owning NumPy array, not merely a contiguous
-        # view, so an explicit copy is required at window creation.
-        initial = np.array(array, dtype=np.float32, order="C", copy=True)
-        self._image = dm_module.CreateImage(initial)
-        if self._image is None:
-            raise RuntimeError("DigitalMicrograph CreateImage returned no image")
+    def __init__(self, dm_module, title, array, key=None):
+        image = _reusable_image(dm_module, key, array.shape) if key else None
+        self.reused = image is not None
+        if image is None:
+            # Decoded ZeroMQ arrays are views over immutable message bytes. DM's
+            # CreateImage requires an owning NumPy array, not merely a contiguous
+            # view, so an explicit copy is required at window creation.
+            initial = np.array(array, dtype=np.float32, order="C", copy=True)
+            image = dm_module.CreateImage(initial)
+            if image is None:
+                raise RuntimeError("DigitalMicrograph CreateImage returned no image")
+            if key:
+                _remember_image(dm_module, key, image)
+        self._image = image
         self._image.SetName(title)
-        self._image.ShowImage()
+        if not self.reused:  # a reused image is already on screen; ShowImage could open a second window of it
+            self._image.ShowImage()
         self._array = self._image.GetNumArray()
         self._title = title
+        if self.reused:
+            self.update(title, array)
 
     @property
     def shape(self):
@@ -165,7 +209,11 @@ class DigitalMicrographViewer(object):
             window.release()
             window = None
         if window is None:
-            self._windows[key] = DMImageWindow(self._dm, title, array)
+            receiver, product = key
+            window = DMImageWindow(self._dm, title, array, key="rx{} {}".format(receiver, product))
+            if window.reused:
+                print("STEM DM viewer: reusing the open window '{}'".format(title))
+            self._windows[key] = window
         else:
             window.update(title, array)
 

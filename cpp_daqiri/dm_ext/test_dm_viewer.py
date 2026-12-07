@@ -41,6 +41,66 @@ class FakeDM(object):
         return image
 
 
+class FakeTagGroup(object):
+    def __init__(self):
+        self.values = {}
+
+    def GetTagAsLong(self, path):
+        return (path in self.values, self.values.get(path, 0))
+
+    def SetTagAsLong(self, path, value):
+        self.values[path] = int(value)
+
+    def GetTagAsString(self, path):
+        return (path in self.values, self.values.get(path, ""))
+
+    def SetTagAsString(self, path, value):
+        self.values[path] = str(value)
+
+
+class FakeTaggedImage(FakeImage):
+    def __init__(self, array, image_id):
+        FakeImage.__init__(self, array)
+        self.image_id = image_id
+        self.tags = FakeTagGroup()
+        self.show_calls = 0
+
+    def ShowImage(self):
+        FakeImage.ShowImage(self)
+        self.show_calls += 1
+
+    def GetID(self):
+        return self.image_id
+
+    def GetTagGroup(self):
+        return self.tags
+
+
+class FakeDMWithTags(FakeDM):
+    """FakeDM plus what window reuse needs: persistent tags, image IDs, per-image tags, FindImageByID."""
+
+    def __init__(self):
+        FakeDM.__init__(self)
+        self.persistent = FakeTagGroup()
+        self.closed = set()
+
+    def CreateImage(self, array):
+        if not array.flags.owndata:
+            raise ValueError("DigitalMicrograph requires an owning NumPy array")
+        image = FakeTaggedImage(array, 100 + len(self.images))
+        self.images.append(image)
+        return image
+
+    def GetPersistentTagGroup(self):
+        return self.persistent
+
+    def FindImageByID(self, image_id):
+        for image in self.images:
+            if image.image_id == image_id and image_id not in self.closed:
+                return image
+        return None
+
+
 def product_parts(array, receiver=0, name="representative"):
     metadata = {
         "schema": "stem.thinned.v1",
@@ -100,6 +160,41 @@ class DigitalMicrographAdapterTest(unittest.TestCase):
         self.assertEqual(dm.images[0].updates, 1)
         np.testing.assert_array_equal(dm.images[0].array, second)
         viewer.release()
+
+    def _show_once(self, dm, array, receiver=0):
+        viewer = DigitalMicrographViewer(dm, ("representative",), profile_products=())
+        _topic, metadata, arrays = decode_product(product_parts(array, receiver=receiver))
+        viewer.display(metadata, arrays)
+        viewer.release()  # = viewer stopped; the DM window stays open
+
+    def test_restarted_viewer_reuses_its_open_window(self):
+        dm = FakeDMWithTags()
+        first = np.arange(12, dtype=np.float32).reshape(3, 4)
+        self._show_once(dm, first)
+        self._show_once(dm, first + 5)
+        self.assertEqual(len(dm.images), 1)
+        self.assertEqual(dm.images[0].show_calls, 1)  # not shown a second time
+        np.testing.assert_array_equal(dm.images[0].array, first + 5)
+
+    def test_new_window_when_the_old_one_was_closed_changed_size_or_is_not_ours(self):
+        dm = FakeDMWithTags()
+        self._show_once(dm, np.zeros((3, 4), dtype=np.float32))
+        dm.closed.add(dm.images[0].image_id)                       # user closed it
+        self._show_once(dm, np.zeros((3, 4), dtype=np.float32))
+        self.assertEqual(len(dm.images), 2)
+        self._show_once(dm, np.zeros((5, 4), dtype=np.float32))     # other size (map changed)
+        self.assertEqual(len(dm.images), 3)
+        dm.images[2].tags.values.clear()                           # an unrelated image now has that ID
+        self._show_once(dm, np.zeros((5, 4), dtype=np.float32))
+        self.assertEqual(len(dm.images), 4)
+        self._show_once(dm, np.zeros((5, 4), dtype=np.float32), receiver=1)  # other receiver: its own window
+        self.assertEqual(len(dm.images), 5)
+
+    def test_dm_without_the_reuse_api_still_opens_windows(self):
+        dm = FakeDM()
+        self._show_once(dm, np.zeros((3, 4), dtype=np.float32))
+        self._show_once(dm, np.zeros((3, 4), dtype=np.float32))
+        self.assertEqual(len(dm.images), 2)
 
     def test_creates_independent_receiver_and_product_windows(self):
         dm = FakeDM()
