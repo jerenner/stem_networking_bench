@@ -26,8 +26,16 @@ from stem_dm_control import (  # noqa: E402
 
 
 class FakeTags(object):
+    """Flat path -> value store that refuses what DM's tag tree cannot hold: a path that is both a value and a group
+    (e.g. "State:Burst" = text AND "State:Burst:NextNumber"); DM then fails silently and the palette shows nothing."""
+
     def __init__(self):
         self.values = {}
+
+    def _check(self, path):
+        for other in self.values:
+            if other != path and (other.startswith(path + ":") or path.startswith(other + ":")):
+                raise AssertionError("tag path collision in DM's tag tree: {!r} vs {!r}".format(path, other))
 
     def get_long(self, path, default=0):
         return int(self.values.get(path, default))
@@ -42,15 +50,19 @@ class FakeTags(object):
         return str(self.values.get(path, default))
 
     def set_long(self, path, value):
+        self._check(path)
         self.values[path] = int(value)
 
     def set_float(self, path, value):
+        self._check(path)
         self.values[path] = float(value)
 
     def set_bool(self, path, value):
+        self._check(path)
         self.values[path] = bool(value)
 
     def set_string(self, path, value):
+        self._check(path)
         self.values[path] = str(value)
 
 

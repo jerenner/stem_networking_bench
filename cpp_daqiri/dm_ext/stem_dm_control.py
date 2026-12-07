@@ -44,7 +44,7 @@ OPS_STATE_ROOT = TAG_ROOT + ":State:Ops"
 MODE_ROOT = TAG_ROOT + ":Control:Mode"
 MODE_STATE_ROOT = TAG_ROOT + ":State:Mode"
 DARK_STATE_ROOT = TAG_ROOT + ":State:Dark"
-BURST_STATE_ROOT = TAG_ROOT + ":State:Burst"
+BURST_STATE_ROOT = TAG_ROOT + ":State:BurstCounter"  # NOT State:Burst: that is the Status tab text line (a DM tag cannot be both)
 DEFAULT_CAPTURE_SPEC = "raw:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"  # the Qt GUI's default
 
 STAGES = (

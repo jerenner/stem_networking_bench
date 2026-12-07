@@ -307,7 +307,7 @@ class STEMDAQControlPalette : UIFrame
     void RefreshBurst(object self)
     {
         string ops = STEMRoot() + ":State:Ops:";
-        self.DLGValue("burst-next", STEMReadString(STEMRoot() + ":State:Burst:NextNumber", "state not read yet"));
+        self.DLGValue("burst-next", STEMReadString(STEMRoot() + ":State:BurstCounter:NextNumber", "state not read yet"));
         self.DLGValue("set-result", STEMReadString(ops + "CaptureSetResult", ""));
         self.DLGValue("set-message", STEMReadString(ops + "Message", ""));
     }
