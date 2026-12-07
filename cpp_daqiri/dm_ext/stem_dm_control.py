@@ -8,8 +8,17 @@ and publishes the response and a compact status snapshot back to the tags.
 
 import json
 import os
+import sys
 import time
 
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:  # code run inside DM without a module file
+    _HERE = os.getcwd()
+_SCRIPTS = os.path.normpath(os.path.join(_HERE, "..", "..", "scripts"))
+if os.path.isdir(_SCRIPTS) and _SCRIPTS not in sys.path:
+    sys.path.append(_SCRIPTS)
+import zlp_gain  # noqa: E402  (ZLP gain words, shared with the Qt GUI)
 from stem_instrument_protocol import (
     BIAS_CHANNELS, TEMPERATURE_CHANNELS, instrument_view, link_text, measurement_text,
 )
@@ -153,6 +162,16 @@ def build_request(command, tags):
         "stop_scan": "scan.stop",
         "abort_scan": "scan.abort",
     }
+    if command == "camera_set_gain":  # palette: GainPreset 0 HIGH, 1 LOW, 2 custom (GainWords); the service re-checks
+        if tags.get_bool(_field(CAMERA_ROOT, "ReadOnly"), False):
+            raise ValueError("This instrument backend supports reads only")
+        preset = ("high", "low", "custom")[min(max(tags.get_long(_field(CAMERA_ROOT, "GainPreset"), 0), 0), 2)]
+        try:
+            words = zlp_gain.words_for(preset, tags.get_string(_field(CAMERA_ROOT, "GainWords"), ""))
+        except ValueError as error:
+            raise ValueError("ZLP gain not sent: " + str(error)) from None
+        return zlp_gain.request(words)
+
     if command in instrument_actions:
         if tags.get_bool(_field(CAMERA_ROOT, "ReadOnly"), False) and command not in (
             "refresh_instrument", "camera_read_temperature", "camera_read_biases", "detector_read_links"
@@ -608,6 +627,8 @@ class PersistentTagMailbox(object):
         self.tags.set_string(_field(CAMERA_ROOT, "LinkReadStatus"), view["link_status"])
         self.tags.set_string(_field(CAMERA_ROOT, "TemperatureWarning"), view["temperature_warning"])
         self.tags.set_string(_field(CAMERA_ROOT, "SynchronizationText"), view["synchronized"])
+        self.tags.set_string(_field(CAMERA_ROOT, "ZlpGainText"), zlp_gain.status_text(instrument))
+        self.tags.set_bool(_field(CAMERA_ROOT, "ZlpGainAvailable"), zlp_gain.available(instrument))
         for name in TEMPERATURE_CHANNELS:
             self.tags.set_string(_field(CAMERA_ROOT, "Temperature:" + name),
                                  measurement_text(view["temperatures"].get(name)))

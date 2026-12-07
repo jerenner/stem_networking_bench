@@ -32,6 +32,36 @@ class Step:
     allowed_errors: tuple[str, ...] = ()  # regexes for known-harmless "Error" lines
 
 
+ZLP_GAIN_WORDS = 6  # `dsh gain w0 .. w5`: six 32-bit words (legacy setup_doeels_script.sh, 2026-09)
+ZLP_GAIN_HIGH = (0,) * ZLP_GAIN_WORDS  # the legacy active line `dsh gain 0 0 0 0 0 0` (user 2026-11-13: all 0 = HIGH)
+ZLP_GAIN_LOW = (0xFFFFFFFF,) * ZLP_GAIN_WORDS  # the commented legacy line (all 1 = LOW)
+
+
+def zlp_gain_words(words) -> tuple[int, ...]:
+    """The six gain words as a tuple of ints in 0..0xFFFFFFFF; ValueError otherwise (no strings, no bools)."""
+    try:
+        words = tuple(words)
+    except TypeError:
+        raise ValueError("ZLP gain needs a list of 6 words") from None
+    if len(words) != ZLP_GAIN_WORDS or not all(type(w) is int and 0 <= w <= 0xFFFFFFFF for w in words):
+        raise ValueError("ZLP gain needs 6 integer words in 0..0xFFFFFFFF")
+    return words
+
+
+def zlp_gain_label(words) -> str:
+    words = tuple(words)
+    if words == ZLP_GAIN_HIGH:
+        return "HIGH (all 0)"
+    if words == ZLP_GAIN_LOW:
+        return "LOW (all 0xFFFFFFFF)"
+    return "custom " + " ".join("0x%08X" % w for w in words)
+
+
+def zlp_gain_line(words) -> str:
+    """`gain ...` in the two spellings the legacy script used: 0 as "0", anything else as 0xXXXXXXXX."""
+    return "gain " + " ".join("0" if w == 0 else "0x%08X" % w for w in zlp_gain_words(words))
+
+
 @dataclass
 class Settings:
     """DoEELS operating point (CameraHead.cxx defaults; biases from setup_doeels_script.sh, 2026-09-16)."""
@@ -47,6 +77,12 @@ class Settings:
     adc_offset_card: tuple[float, float, float, float] = (1.15, 1.15, 1.15, 1.20)  # `adc offs <card> <dev>`
     adc_phase_ps: float = -9000.0  # `adc phase all all`, after sensor_adc_config.sh
     align_wait_s: float = 30.0  # ADC resync: alignment pattern on (8 s left some HTG-940 tiles unsynced)
+    # ZLP channel gain inside the DoEELS chip (before the ADCs), sent at every power-up; YAML may give a list
+    zlp_gain_words: tuple[int, ...] = ZLP_GAIN_HIGH
+
+    def __post_init__(self) -> None:
+        if isinstance(self.zlp_gain_words, list):
+            self.zlp_gain_words = tuple(self.zlp_gain_words)
 
     def validate(self) -> None:
         names = [name for name, _ in self.biases]
@@ -63,6 +99,11 @@ class Settings:
             raise ValueError("adc_phase_ps outside -20000..20000")
         if not 1 <= self.align_wait_s <= 300:
             raise ValueError("align_wait_s must be 1..300 s")
+        zlp_gain_words(self.zlp_gain_words)
+
+
+def gain_step(words) -> Step:
+    return dsh("ZLP gain " + zlp_gain_label(words), zlp_gain_line(words))
 
 
 def dsh(name: str, command: str, **kw) -> Step:
@@ -97,8 +138,16 @@ def plan_power_up(s: Settings) -> list[Step]:
             allowed_errors=(r"Error: (update board \d+, register \d+|soft reset \d+)\(-2\)",)),
         dsh("ADC ramp mode off (0x04)", "adc write all all 0x04 0x0000"),
         dsh("ADC ramp mode off (0x02)", "adc write all all 0x02 0x0000"),
+        # legacy setup_doeels_script.sh: gain after the biases, ADC offsets and ADC phase; also after
+        # sensor_adc_config.sh here (it resets the ADCs). Until 2026-12-07 the python power-up sent no gain at all.
+        gain_step(s.zlp_gain_words),
     ]
     return steps
+
+
+def plan_set_gain(words) -> list[Step]:
+    """Only the gain line (GUI "Apply ZLP gain"); no ADC resync (user 2026-12-07)."""
+    return [gain_step(zlp_gain_words(words))]
 
 
 def plan_power_down() -> list[Step]:
@@ -129,6 +178,7 @@ PLANS = {
     "power_up": lambda s: plan_power_up(s),
     "power_down": lambda s: plan_power_down(),
     "adc_resync": lambda s: plan_adc_resync(s),
+    "set_gain": lambda s: plan_set_gain(s.zlp_gain_words),
 }
 
 

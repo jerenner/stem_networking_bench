@@ -42,6 +42,7 @@ import receiver_ops  # noqa: E402  (minimal, verified receiver changes; diff of 
 import acquisition_modes  # noqa: E402  (named acquisition modes: plan + badge)
 import capture_set  # noqa: E402  (N bursts per stage + manifest)
 import netbooter  # noqa: E402  (AC power switch of the HTG boards: power cycle before bring-up)
+import zlp_gain  # noqa: E402  (ZLP gain words: presets, parsing, status text for the camera tab)
 BOARDS = ("master", "slave")
 ALL_TILES = 0x3FFFFFFF  # 30 JESD tiles
 
@@ -815,11 +816,12 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda: self.send_control("instrument_abort", {"command": "operation.abort"})
         )
         control_layout.addWidget(self.camera_abort_button, 2, 1)
+        control_layout.addWidget(MainWindow._zlp_gain_group(self), 3, 0, 1, 2)  # class call: tests build this tab on a bare widget
         self.camera_step_log = QtWidgets.QPlainTextEdit()
         self.camera_step_log.setReadOnly(True)
         self.camera_step_log.setMinimumHeight(180)
         self.camera_step_log.setPlaceholderText("Step log of the last camera operation")
-        control_layout.addWidget(self.camera_step_log, 3, 0, 1, 2)
+        control_layout.addWidget(self.camera_step_log, 4, 0, 1, 2)
         self.camera_control.hide()
         layout.addWidget(self.camera_control)
 
@@ -871,6 +873,49 @@ class MainWindow(QtWidgets.QMainWindow):
         scroll.setWidget(content)
         return scroll
 
+    def _zlp_gain_group(self) -> QtWidgets.QGroupBox:
+        """ZLP gain words (`dsh gain`): HIGH / LOW / custom; sent alone by Apply, also at every camera power-up."""
+        box = QtWidgets.QGroupBox("ZLP gain (DoEELS chip, before the ADCs)")
+        grid = QtWidgets.QGridLayout(box)
+        self.zlp_gain_preset = QtWidgets.QComboBox()
+        for key in ("high", "low", "custom"):
+            self.zlp_gain_preset.addItem(zlp_gain.PRESET_TITLES[key], key)
+        self.zlp_gain_words = QtWidgets.QLineEdit(zlp_gain.format_words(zlp_gain.PRESETS["high"]))
+        self.zlp_gain_words.setToolTip("Six 32-bit words, hex (0x...) or decimal, separated by spaces. "
+                                       "The meaning of single bits is not known yet.")
+        self.zlp_gain_words.setEnabled(False)
+        self.zlp_gain_preset.currentIndexChanged.connect(lambda _index: MainWindow._zlp_gain_preset_changed(self))
+        self.zlp_gain_apply = QtWidgets.QPushButton("Apply ZLP gain")
+        self.zlp_gain_apply.setObjectName("danger")
+        self.zlp_gain_apply.setEnabled(False)
+        self.zlp_gain_apply.clicked.connect(lambda _checked=False: MainWindow.apply_zlp_gain(self))
+        self.zlp_gain_status = QtWidgets.QLabel(zlp_gain.status_text({}))
+        self.zlp_gain_status.setWordWrap(True)
+        self.zlp_gain_status.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        grid.addWidget(QtWidgets.QLabel("Setting"), 0, 0)
+        grid.addWidget(self.zlp_gain_preset, 0, 1)
+        grid.addWidget(self.zlp_gain_apply, 0, 2)
+        grid.addWidget(QtWidgets.QLabel("Words"), 1, 0)
+        grid.addWidget(self.zlp_gain_words, 1, 1, 1, 2)
+        grid.addWidget(self.zlp_gain_status, 2, 0, 1, 3)
+        return box
+
+    def _zlp_gain_preset_changed(self) -> None:
+        key = self.zlp_gain_preset.currentData()
+        self.zlp_gain_words.setEnabled(key == "custom")
+        if key in zlp_gain.PRESETS:
+            self.zlp_gain_words.setText(zlp_gain.format_words(zlp_gain.PRESETS[key]))
+
+    def apply_zlp_gain(self) -> None:
+        try:
+            words = zlp_gain.words_for(self.zlp_gain_preset.currentData(), self.zlp_gain_words.text())
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self, "ZLP gain", "Not sent: " + str(error))
+            return
+        answer = QtWidgets.QMessageBox.question(self, "ZLP gain", zlp_gain.confirm_text(words))
+        if answer == QtWidgets.QMessageBox.StandardButton.Yes:
+            self.send_control("instrument_operation", zlp_gain.request(words))
+
     def _update_instrument(self, instrument: dict) -> None:
         view = instrument_view(instrument)
         self.instrument_badge.set_state(
@@ -907,7 +952,11 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             for command, button in self.camera_buttons.items():
                 button.setEnabled(view["online"] and not busy and command in controls)
-            if operation.get("name") in self.camera_buttons:
+            self.zlp_gain_apply.setEnabled(view["online"] and not busy and zlp_gain.available(instrument))
+            self.zlp_gain_apply.setToolTip("" if zlp_gain.available(instrument) else
+                                           "The instrument service does not offer camera.set_gain (older version)")
+            self.zlp_gain_status.setText(zlp_gain.status_text(instrument))
+            if operation.get("name") in self.camera_buttons or operation.get("name") == zlp_gain.COMMAND:
                 text = step_log_text(operation)
                 if text != self.camera_step_log.toPlainText():
                     self.camera_step_log.setPlainText(text)
@@ -2463,11 +2512,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._send_dark_load(result["container_path"], job)
 
     CAMERA_LABELS = {"camera.power_up": "CAMERA POWER UP", "detector.resync": "ADC RESYNC",
-                     "camera.power_down": "CAMERA POWER DOWN"}
+                     "camera.power_down": "CAMERA POWER DOWN", "camera.set_gain": "ZLP GAIN"}
 
     CAMERA_CONFIRM = {
         "camera.power_up": "Power up the camera head with the DoEELS operating point (start.sh, TEC protection off, "
-        "biases, ADC configuration, ADC phase; about 1 min)?\n\nThe ADCs are left unsynced: run ADC resync next.",
+        "biases, ADC configuration, ADC phase, ZLP gain; about 1 min)?\n\nThe ADCs are left unsynced: run ADC resync next.",
         "detector.resync": "Resync the ADCs (alignment pattern for 30 s, data invalid meanwhile)?\n\nAfterwards: "
         "FPGA boards tab -> Restart both + resync link, Align frames, then Take dark.",
         "camera.power_down": "Retract and power down the camera head (stop.sh)?",

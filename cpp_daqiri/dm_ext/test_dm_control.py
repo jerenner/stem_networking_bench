@@ -194,6 +194,34 @@ class RequestBuilderTest(unittest.TestCase):
             {"command": "start_acquisition"},
         )
 
+    def test_zlp_gain_requests(self):
+        self.assertEqual(build_request("camera_set_gain", self.tags), {"command": "camera.set_gain", "words": [0] * 6})
+        self.tags.set_long(path(CAMERA_ROOT, "GainPreset"), 1)
+        self.assertEqual(build_request("camera_set_gain", self.tags)["words"], [0xFFFFFFFF] * 6)
+        self.tags.set_long(path(CAMERA_ROOT, "GainPreset"), 2)
+        self.tags.set_string(path(CAMERA_ROOT, "GainWords"), "0 0x1, 2 0xFFFFFFFF 0 0")
+        self.assertEqual(build_request("camera_set_gain", self.tags)["words"], [0, 1, 2, 0xFFFFFFFF, 0, 0])
+        for bad in ("0 0 0 0 0", "0 0 0 0 0 0x100000000", "0 0 0 0 0 high"):
+            self.tags.set_string(path(CAMERA_ROOT, "GainWords"), bad)
+            with self.subTest(words=bad), self.assertRaises(ValueError):
+                build_request("camera_set_gain", self.tags)
+        self.tags.set_bool(path(CAMERA_ROOT, "ReadOnly"), True)
+        self.tags.set_long(path(CAMERA_ROOT, "GainPreset"), 0)
+        with self.assertRaises(ValueError):
+            build_request("camera_set_gain", self.tags)
+
+    def test_zlp_gain_status_is_published(self):
+        snapshot = state()
+        snapshot["instrument"]["capabilities"] = {"read_only": False, "commands": ["camera.set_gain"]}
+        snapshot["instrument"]["camera"]["zlp_gain"] = {
+            "words": [0] * 6, "label": "HIGH (all 0)", "source": "power_up", "sent_at": 1.7e9, "ok": True,
+            "read_back": False, "power_up_words": [0] * 6}
+        PersistentTagMailbox(self.tags).publish_state(snapshot)
+        text = self.tags.get_string(path(CAMERA_ROOT, "ZlpGainText"))
+        self.assertIn("last sent: HIGH (all 0) by camera power-up", text)
+        self.assertIn("not read back", text)
+        self.assertTrue(self.tags.get_bool(path(CAMERA_ROOT, "ZlpGainAvailable")))
+
     def test_instrument_and_scan_requests(self):
         self.assertEqual(
             build_request("camera_power_up", self.tags),

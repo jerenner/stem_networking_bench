@@ -5,5 +5,5 @@ pushd "%~dp0..\..\gui"
 call "%~dp0find_gms_python.bat"
 if not defined PY (echo DM Python not found - see vm\python_path.txt & timeout /t 15 & goto :eof)
 echo Using %PY%
-"%PY%" mock_stem_daq.py --pub-endpoint tcp://127.0.0.1:15556 --control-endpoint tcp://127.0.0.1:15557 --height 1024 --width 3840 --always-float --simulate-bursts
+"%PY%" mock_stem_daq.py --pub-endpoint tcp://127.0.0.1:15556 --control-endpoint tcp://127.0.0.1:15557 --height 1024 --width 3840 --always-float --simulate-bursts --camera-control
 popd

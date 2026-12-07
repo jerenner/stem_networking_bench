@@ -82,7 +82,52 @@ class OperationTest(unittest.TestCase):
         self.assertEqual(self.camera.lines, [s.line for s in head.plan_power_up(head.Settings())])
         self.assertEqual(state["operation"]["state"], "completed")
         self.assertEqual(state["camera"]["power_state"], "configured_unsynced")
-        self.assertEqual(len(state["operation"]["steps"]), 46)
+        self.assertEqual(len(state["operation"]["steps"]), 47)
+        self.assertEqual(self.camera.lines[-1], "dsh gain 0 0 0 0 0 0")
+        gain = state["camera"]["zlp_gain"]
+        self.assertEqual((gain["words"], gain["source"], gain["ok"], gain["read_back"]), ([0] * 6, "power_up", True, False))
+
+    def test_zlp_gain_is_unknown_until_sent(self):
+        gain = self.service.snapshot()["camera"]["zlp_gain"]
+        self.assertIsNone(gain["words"])
+        self.assertEqual(gain["power_up_words"], [0] * 6)
+        self.assertIn("camera.set_gain", self.service.snapshot()["capabilities"]["commands"])
+
+    def test_set_gain_sends_only_the_gain_line(self):
+        reply = self.service.handle({"command": "camera.set_gain", "words": [0xFFFFFFFF] * 6})
+        self.service.tasks.join()
+        state = self.service.snapshot()
+        self.assertTrue(reply["accepted"])
+        self.assertEqual(self.camera.lines, ["dsh gain " + " ".join(["0xFFFFFFFF"] * 6)])  # no resync
+        self.assertEqual(state["operation"]["state"], "completed")
+        gain = state["camera"]["zlp_gain"]
+        self.assertEqual((gain["words"], gain["source"], gain["label"]), ([0xFFFFFFFF] * 6, "set_gain", "LOW (all 0xFFFFFFFF)"))
+
+    def test_set_gain_failure_is_reported(self):
+        self.camera.replies["dsh gain 0 0 0 0 0 0"] = (0, "Error: unknown command gain\n")
+        self.service.handle({"command": "camera.set_gain", "words": [0] * 6})
+        self.service.tasks.join()
+        state = self.service.snapshot()
+        self.assertEqual(state["operation"]["state"], "failed")
+        self.assertFalse(state["camera"]["zlp_gain"]["ok"])
+        self.assertIn("FAILED", state["camera"]["zlp_gain"]["label"])
+
+    def test_set_gain_rejects_bad_words_and_other_parameters(self):
+        for request in ({"command": "camera.set_gain"}, {"command": "camera.set_gain", "words": [0] * 5},
+                        {"command": "camera.set_gain", "words": ["0xFFFFFFFF"] * 6},
+                        {"command": "camera.set_gain", "words": [0] * 6, "line": "reboot"},
+                        {"command": "camera.power_up", "words": [0] * 6}):
+            reply = self.service.handle(request)
+            self.assertFalse(reply["ok"], request)
+        self.assertEqual(self.camera.lines, [])
+
+    def test_gain_default_from_yaml_settings(self):
+        svc = service(self.camera, doeels={"settings": {"zlp_gain_words": [0xFFFFFFFF] * 6}})
+        try:
+            self.run_op("camera.power_up", svc)
+            self.assertEqual(self.camera.lines[-1], "dsh gain " + " ".join(["0xFFFFFFFF"] * 6))
+        finally:
+            svc.close()
 
     def test_resync_checks_both_boards(self):
         reply, state = self.run_op("detector.resync")

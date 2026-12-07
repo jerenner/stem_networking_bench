@@ -170,6 +170,7 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("detector-links", STEMReadString(camera + "DetectorLinks", "unknown"));
         self.DLGValue("detector-sync", STEMReadString(camera + "SynchronizationText", "unknown"));
         self.DLGValue("detector-aligned", STEMReadString(camera + "AlignmentText", "unknown"));
+        self.DLGValue("gain-status", STEMReadString(camera + "ZlpGainText", "ZLP gain: not reported yet"));
         self.DLGValue("operation-name", STEMReadString(camera + "OperationName", ""));
         self.DLGValue("operation-state", STEMReadString(camera + "OperationState", "idle"));
         self.DLGValue("operation-step", STEMReadString(camera + "OperationStep", ""));
@@ -518,6 +519,29 @@ class STEMDAQControlPalette : UIFrame
     void OnDetectorResync(object self) { self.QueueCommand("detector_resync"); }
     void OnDetectorAutoAlign(object self) { self.QueueCommand("detector_auto_align"); }
 
+    // "Apply ZLP gain...": only the `dsh gain` line is sent (no ADC resync); the viewer and the instrument service
+    // both check the six words. HIGH = all 0, LOW = all 0xFFFFFFFF (user 2026-11-13); single bits not understood yet.
+    void OnZlpGainApply(object self)
+    {
+        taggroup tags = GetPersistentTagGroup();
+        string root = STEMRoot() + ":Control:Camera:";
+        number preset = self.LookupElement("gain-preset").DLGGetValue();
+        string words = self.LookupElement("gain-words").DLGGetStringValue();
+        tags.TagGroupSetTagAsLong(root + "GainPreset", preset);
+        tags.TagGroupSetTagAsString(root + "GainWords", words);
+        string what = "HIGH (all 0)";
+        if (preset == 1) what = "LOW (all 0xFFFFFFFF)";
+        if (preset == 2) what = "custom words: " + words;
+        if (!STEMReadBoolean(root + "ZlpGainAvailable", 0))
+        {
+            OKDialog("The instrument service does not offer camera.set_gain (older version or read-only service).");
+            return;
+        }
+        if (!OKCancelDialog("Send ZLP gain " + what + " to the camera head?\n\nOnly the gain line is sent (no ADC resync). Take a new dark afterwards: a dark taken at another gain will not match."))
+            return;
+        self.QueueCommand("camera_set_gain");
+    }
+
     void StoreScan(object self)
     {
         taggroup tags = GetPersistentTagGroup();
@@ -663,6 +687,14 @@ class STEMDAQControlPalette : UIFrame
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Power up", "OnCameraPowerUp"), DLGCreatePushButton("Power down", "OnCameraPowerDown")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Insert", "OnCameraInsert"), DLGCreatePushButton("Retract", "OnCameraRetract")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Read temperature", "OnCameraTemperature"), DLGCreatePushButton("Read biases", "OnCameraBiases")));
+        taggroup gainEntries;
+        taggroup gainChoice = DLGCreateChoice(gainEntries, STEMReadNumber(STEMRoot() + ":Control:Camera:GainPreset", 0)).DLGIdentifier("gain-preset");
+        gainChoice.DLGAddChoiceItemEntry("HIGH (all 0)");
+        gainChoice.DLGAddChoiceItemEntry("LOW (all 0xFFFFFFFF)");
+        gainChoice.DLGAddChoiceItemEntry("Custom words");
+        items.DLGAddElement(DLGGroupItems(STEMLabeledField("ZLP gain", gainChoice), DLGCreatePushButton("Apply ZLP gain...", "OnZlpGainApply")));
+        items.DLGAddElement(STEMLabeledField("Custom words (6)", DLGCreateStringField(STEMReadString(STEMRoot() + ":Control:Camera:GainWords", "0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000"), 56).DLGIdentifier("gain-words")));
+        items.DLGAddElement(DLGCreateStringField("ZLP gain: not reported yet", 72).DLGIdentifier("gain-status"));
         items.DLGAddElement(STEMLabeledField("Detector links", DLGCreateStringField("unknown", 28).DLGIdentifier("detector-links")));
         items.DLGAddElement(STEMLabeledField("Synchronized", DLGCreateStringField("no", 28).DLGIdentifier("detector-sync")));
         items.DLGAddElement(STEMLabeledField("Aligned", DLGCreateStringField("no", 28).DLGIdentifier("detector-aligned")));

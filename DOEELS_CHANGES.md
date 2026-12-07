@@ -39,6 +39,12 @@ offline only.
   ADC resync, auto mask, receiver tile sync, Align frames, Take dark afterwards),
   Master-only mode, status badges.
 - Camera control through the instrument service (power up/down, ADC resync, abort).
+- ZLP gain (2026-12-07, not yet deployed): power-up now ends with `dsh gain 0 0 0 0 0 0` (HIGH, the legacy
+  setup_doeels_script.sh operating point; before this the python power-up sent no gain). New instrument operation
+  `camera.set_gain {"words": [6 x 0..0xFFFFFFFF]}` (the only operation with a parameter, checked by the service),
+  state `camera.zlp_gain` = last words SENT (the camera is not read back). Controls in the Qt Camera tab and the
+  DM palette (HIGH / LOW / six custom words); no ADC resync after Apply. Default via YAML
+  `instrument.doeels.settings.zlp_gain_words`. Shared helpers in `scripts/zlp_gain.py`.
 - Take dark (timestamped archive + `index.jsonl`), Load archived dark, dark mismatch warnings.
 - Acquisition modes (`scripts/acquisition_modes.py`): raw bursts / processed bursts / live only /
   dark acquisition, one confirm dialog, chained runtime requests.

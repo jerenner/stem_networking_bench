@@ -8,6 +8,7 @@ import threading
 import time
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -206,6 +207,69 @@ class CameraControlTest(unittest.TestCase):
         host.send_control = lambda tag, request: host.requests.append(request)
         host.panel = MainWindow._instrument_tab(host)  # keep the returned widget alive
         return host
+
+    GAIN = {"words": None, "label": "unknown", "source": "", "sent_at": None, "ok": None, "read_back": False,
+            "power_up_words": [0] * 6, "power_up_label": "HIGH (all 0)"}
+
+    def with_gain(self, gain=None, commands_extra=("camera.set_gain",)):
+        state = json.loads(json.dumps(self.DOEELS))
+        state["capabilities"]["commands"] += list(commands_extra)
+        state["camera"]["zlp_gain"] = dict(self.GAIN, **(gain or {}))
+        return state
+
+    def test_zlp_gain_status_and_apply_enabled_only_with_set_gain(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, self.with_gain())
+        self.assertTrue(host.zlp_gain_apply.isEnabled())
+        self.assertIn("unknown (not sent", host.zlp_gain_status.text())
+        self.assertIn("power-up sends HIGH (all 0)", host.zlp_gain_status.text())
+        self.assertIn("not read back", host.zlp_gain_status.text())
+        MainWindow._update_instrument(host, self.with_gain({"words": [0xFFFFFFFF] * 6, "label": "LOW (all 0xFFFFFFFF)",
+                                                            "source": "set_gain", "sent_at": 1.7e9, "ok": True}))
+        self.assertIn("last sent: LOW (all 0xFFFFFFFF) by Apply", host.zlp_gain_status.text())
+        MainWindow._update_instrument(host, dict(self.DOEELS))  # older service: no camera.set_gain
+        self.assertFalse(host.zlp_gain_apply.isEnabled())
+        self.assertIn("not reported", host.zlp_gain_status.text())
+
+    def test_zlp_gain_apply_sends_checked_words_after_confirmation(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, self.with_gain())
+        yes, no = QtWidgets.QMessageBox.StandardButton.Yes, QtWidgets.QMessageBox.StandardButton.No
+        host.zlp_gain_preset.setCurrentIndex(host.zlp_gain_preset.findData("low"))
+        self.assertFalse(host.zlp_gain_words.isEnabled())
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=no):
+            host.zlp_gain_apply.click()
+        self.assertEqual(host.requests, [])
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes) as asked:
+            host.zlp_gain_apply.click()
+        self.assertIn("no ADC resync", asked.call_args[0][2])
+        self.assertEqual(host.requests, [{"command": "camera.set_gain", "words": [0xFFFFFFFF] * 6}])
+        host.zlp_gain_preset.setCurrentIndex(host.zlp_gain_preset.findData("custom"))
+        self.assertTrue(host.zlp_gain_words.isEnabled())
+        host.zlp_gain_words.setText("0 0 0xFFFFFFFF 0 0")  # five words
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warned, \
+                mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes):
+            host.zlp_gain_apply.click()
+        self.assertIn("need 6 words", warned.call_args[0][2])
+        host.zlp_gain_words.setText("0 0 0xFFFFFFFF 0 0 16")
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes):
+            host.zlp_gain_apply.click()
+        self.assertEqual(host.requests[-1], {"command": "camera.set_gain", "words": [0, 0, 0xFFFFFFFF, 0, 0, 16]})
+
+    def test_mock_camera_control_gain(self):
+        from mock_stem_daq import enable_camera_control
+        state = initial_state("tcp://127.0.0.1:1", "tcp://127.0.0.1:2")
+        enable_camera_control(state)
+        handle(state, {"command": "camera.power_up"})
+        self.assertEqual(state["instrument"]["camera"]["zlp_gain"]["source"], "power_up")
+        handle(state, {"command": "camera.set_gain", "words": [0xFFFFFFFF] * 6})
+        gain = state["instrument"]["camera"]["zlp_gain"]
+        self.assertEqual((gain["words"], gain["label"]), ([0xFFFFFFFF] * 6, "LOW (all 0xFFFFFFFF)"))
+        for bad in ({"command": "camera.set_gain", "words": [0] * 5},
+                    {"command": "camera.set_gain", "words": ["0"] * 6},
+                    {"command": "camera.set_gain", "words": [0] * 6, "line": "x"}):
+            with self.assertRaises(ValueError):
+                handle(state, bad)
 
     def test_group_shown_only_for_a_service_with_operations(self):
         host = self.panel()

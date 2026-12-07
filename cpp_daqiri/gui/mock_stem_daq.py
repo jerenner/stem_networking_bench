@@ -228,6 +228,26 @@ def _stage_needs(stage: str, dark: bool, blr: bool) -> str | None:
     return None
 
 
+CAMERA_OPERATIONS = ["camera.power_up", "camera.power_down", "detector.resync", "camera.set_gain", "operation.abort"]
+
+
+def enable_camera_control(state: dict) -> None:
+    """--camera-control: capabilities and zlp_gain state as the DoEELS instrument service publishes them."""
+    instrument = state["instrument"]
+    instrument["capabilities"] = {
+        "read_only": False, "camera_control": True, "detector_control": True, "dry_run": False,
+        "commands": ["camera.read_temperature", "camera.read_biases", "detector.read_link_status"] + CAMERA_OPERATIONS}
+    instrument["camera"]["zlp_gain"] = {
+        "words": None, "label": "unknown (not sent since the instrument service started)", "source": "",
+        "sent_at": None, "ok": None, "read_back": False, "power_up_words": [0] * 6, "power_up_label": "HIGH (all 0)"}
+
+
+def _mock_gain_sent(camera: dict, words: list, source: str) -> None:
+    label = ("HIGH (all 0)" if words == [0] * 6 else "LOW (all 0xFFFFFFFF)" if words == [0xFFFFFFFF] * 6
+             else "custom " + " ".join("0x%08X" % w for w in words))
+    camera["zlp_gain"].update(words=list(words), label=label, source=source, sent_at=time.time(), ok=True)
+
+
 def handle(state: dict, request: dict) -> dict:
     command = request.get("command", "get_state")
     bad_pixel = _bad_pixel(state)
@@ -291,6 +311,17 @@ def handle(state: dict, request: dict) -> dict:
         scan.update({"state": "aborted", "running": False})
         operation.update({"state": "cancelled", "step": "aborted"})
         return state
+    if command == "camera.set_gain":  # same checks as doeels_instrument_service (6 int words, 0..0xFFFFFFFF)
+        words = request.get("words")
+        if (set(request) - {"command", "request_id", "words"} or not isinstance(words, list) or len(words) != 6
+                or not all(type(w) is int and 0 <= w <= 0xFFFFFFFF for w in words)):
+            raise ValueError("ZLP gain needs 6 integer words in 0..0xFFFFFFFF")
+        _mock_gain_sent(camera, words, "set_gain")
+        operation.update({"id": "mock-{}".format(int(time.monotonic() * 1000)), "name": command,
+                          "state": "completed", "step": "gain sent", "completed_steps": 1, "total_steps": 1,
+                          "error": "", "steps": [{"name": "ZLP gain", "ok": True, "seconds": 0, "detail": "ok",
+                                                  "reply": "(mock)"}]})
+        return state
     if command in immediate_operations:
         message, steps = immediate_operations[command]
         operation.update(
@@ -306,6 +337,8 @@ def handle(state: dict, request: dict) -> dict:
         )
         if command == "camera.power_up":
             camera.update({"power_state": "ready", "temperature_c": -20.0})
+            if "zlp_gain" in camera:
+                _mock_gain_sent(camera, camera["zlp_gain"]["power_up_words"], "power_up")
         elif command == "camera.power_down":
             camera.update(
                 {
@@ -484,6 +517,9 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--simulate-bursts", action="store_true",
                         help="count armed burst captures as written (no files) so multi-step jobs like Take dark can proceed")
+    parser.add_argument("--camera-control", action="store_true",
+                        help="announce the DoEELS camera operations (power up/down, ADC resync, ZLP gain) like the "
+                             "doeels instrument service, so the GUIs show their camera controls")
     parser.add_argument("--always-float", action="store_true",
                         help="behave like a receiver started with processor.always_float (runtime dark/BLR/stage switching)")
     args = parser.parse_args()
@@ -496,6 +532,8 @@ def main() -> None:
     poller = zmq.Poller()
     poller.register(control, zmq.POLLIN)
     state = initial_state(args.pub_endpoint, args.control_endpoint)
+    if args.camera_control:
+        enable_camera_control(state)
     if args.always_float:
         _processor_state(state).update({"always_float": True, "runtime_switchable": True})
     running = True

@@ -37,8 +37,29 @@ def run(steps, runner, stop=lambda: False):
 
 
 class PlanTest(unittest.TestCase):
-    def test_power_up_matches_legacy_server(self):
-        self.assertEqual([s.line for s in d.plan_power_up(d.Settings())], LEGACY_POWER_UP)
+    def test_power_up_matches_legacy_server_plus_zlp_gain(self):
+        # the legacy server sent no gain; the legacy setup_doeels_script.sh did (`dsh gain 0 0 0 0 0 0`, active line)
+        lines = [s.line for s in d.plan_power_up(d.Settings())]
+        self.assertEqual(lines[:-1], LEGACY_POWER_UP)
+        self.assertEqual(lines[-1], "dsh gain 0 0 0 0 0 0")
+        self.assertLess(lines.index("sensor_adc_config.sh"), lines.index("dsh gain 0 0 0 0 0 0"))
+
+    def test_zlp_gain_settings_and_lines(self):
+        low = [s.line for s in d.plan_power_up(d.Settings(zlp_gain_words=[0xFFFFFFFF] * 6))]  # YAML gives a list
+        self.assertEqual(low[-1], "dsh gain " + " ".join(["0xFFFFFFFF"] * 6))
+        mixed = d.plan_set_gain([0, 0, 0xFFFFFFFF, 1, 0, 0x10])
+        self.assertEqual([s.line for s in mixed], ["dsh gain 0 0 0xFFFFFFFF 0x00000001 0 0x00000010"])
+        self.assertTrue(mixed[0].name.startswith("ZLP gain custom"))
+        self.assertEqual(d.zlp_gain_label(d.ZLP_GAIN_HIGH), "HIGH (all 0)")
+        self.assertEqual(d.zlp_gain_label(d.ZLP_GAIN_LOW), "LOW (all 0xFFFFFFFF)")
+
+    def test_zlp_gain_words_are_checked(self):
+        for bad in ([0] * 5, [0] * 7, [-1, 0, 0, 0, 0, 0], [0x100000000, 0, 0, 0, 0, 0], ["0", 0, 0, 0, 0, 0],
+                    [True, 0, 0, 0, 0, 0], [0.0, 0, 0, 0, 0, 0], None, "000000"):
+            with self.assertRaises(ValueError):
+                d.plan_set_gain(bad)
+            with self.assertRaises(ValueError):
+                d.plan_power_up(d.Settings(zlp_gain_words=bad))
 
     def test_resync_matches_legacy_server_including_waits(self):
         steps = d.plan_adc_resync(d.Settings())
@@ -81,7 +102,7 @@ class RunTest(unittest.TestCase):
     def test_non_fatal_failure_is_reported_and_sequence_continues(self):
         rec = Recorder({"dsh sensor dac biasn 0.40": (1, "")})
         results, _ = run(d.plan_power_up(d.Settings()), rec)
-        self.assertEqual(len(results), len(LEGACY_POWER_UP))
+        self.assertEqual(len(results), len(LEGACY_POWER_UP) + 1)  # + the ZLP gain line
         self.assertEqual([r.name for r in results if not r.ok], ["bias biasn 0.40"])
 
     def test_ssh_failure_always_stops(self):

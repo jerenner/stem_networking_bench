@@ -27,7 +27,8 @@ import doeels_camera_head as head
 from stem_instrument_readonly import READS, HardwareReader, ReadOnlyInstrumentService, finite_number
 
 MODES = ("doeels_hardware", "doeels_dryrun")
-OPERATIONS = ("camera.power_up", "camera.power_down", "detector.resync")
+OPERATIONS = ("camera.power_up", "camera.power_down", "detector.resync", "camera.set_gain")
+PARAMETERS = {"camera.set_gain": {"words"}}  # the only operation with a parameter: 6 validated ZLP gain words
 BOARD_CTL = Path(__file__).resolve().parents[2] / "scripts" / "fpga" / "board_ctl.py"
 
 
@@ -132,6 +133,12 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
                 commands=self.reader.supported_commands + list(OPERATIONS) + ["operation.abort"],
                 dry_run=mode == "doeels_dryrun")
             self.state["camera"]["power_state_source"] = "commanded"
+            # last ZLP gain SENT by this service (the camera cannot be read back for it: not verified)
+            self.state["camera"]["zlp_gain"] = {
+                "words": None, "label": "unknown (not sent since the instrument service started)",
+                "source": "", "sent_at": None, "ok": None, "read_back": False,
+                "power_up_words": list(self.settings.zlp_gain_words),
+                "power_up_label": head.zlp_gain_label(self.settings.zlp_gain_words)}
             self.state["detector"]["boards"] = []
             self.state["operation"]["steps"] = []
         self._ready.set()
@@ -157,8 +164,15 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
             return {"ok": True, "message": "abort requested between steps" if running else "nothing running"}
         if command not in OPERATIONS:
             return super().handle(request)
-        if set(request) - {"command", "request_id"}:
+        extra = set(request) - {"command", "request_id"} - PARAMETERS.get(command, set())
+        if extra:
             return {"ok": False, "error": "operations accept no hardware parameters (fixed DoEELS settings)"}
+        words = None
+        if command == "camera.set_gain":
+            try:
+                words = head.zlp_gain_words(request.get("words"))
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
         with self.lock:
             if self.state["operation"]["state"] == "running":
                 return {"ok": False, "error": "an instrument operation is already running"}
@@ -167,7 +181,7 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
             self.abort.clear()
             self.state["operation"] = {"id": identifier, "name": command, "state": "running", "step": "queued",
                                        "completed_steps": 0, "total_steps": 0, "error": "", "steps": []}
-            self.tasks.put_nowait(("operation", command))
+            self.tasks.put_nowait(("operation", command, words))
         return {"ok": True, "accepted": True, "operation_id": identifier, "instrument": self.snapshot()}
 
     # ---- worker -------------------------------------------------------------------------------
@@ -181,7 +195,7 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
                 continue
             try:
                 if isinstance(task, tuple):
-                    self._run_operation(task[1])
+                    self._run_operation(task[1], task[2] if len(task) > 2 else None)
                 else:
                     self._run_read(task)
             finally:
@@ -208,15 +222,17 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
             self._audit("read_failed", command, str(error))
             return None
 
-    def _plan(self, command):
+    def _plan(self, command, words=None):
+        if command == "camera.set_gain":
+            return head.plan_set_gain(words)
         if command == "camera.power_up":
             return head.plan_power_up(self.settings)
         if command == "camera.power_down":
             return head.plan_power_down()
         return head.plan_adc_resync(self.settings)
 
-    def _run_operation(self, command):
-        steps = self._plan(command)
+    def _run_operation(self, command, words=None):
+        steps = self._plan(command, words)
         total = len(steps) + (1 if command == "detector.resync" else 0)
         with self.lock:
             self.state["operation"].update(total_steps=total, step=steps[0].name)
@@ -259,6 +275,15 @@ class DoeelsInstrumentService(ReadOnlyInstrumentService):
                 error = "ADC resync done but not every enabled tile has rx_valid: " + "; ".join(
                     "{} {}".format(b["name"], b.get("missing_tiles") or b.get("error", b["status"]))
                     for b in check["boards"] if b["status"] != "ready")
+        gain_index = next((i for i, step in enumerate(steps) if (step.line or "").startswith("dsh gain ")), None)
+        if gain_index is not None and gain_index < len(results):  # the gain line was sent (it may have failed)
+            sent = words if command == "camera.set_gain" else self.settings.zlp_gain_words
+            ok = results[gain_index].ok
+            with self.lock:
+                self.state["camera"]["zlp_gain"].update(
+                    words=list(sent), label=head.zlp_gain_label(sent) + ("" if ok else " (FAILED to send)"),
+                    source="power_up" if command == "camera.power_up" else "set_gain",
+                    sent_at=self.clock(), ok=ok)
         with self.lock:
             if command == "camera.power_up" and complete:
                 self.state["camera"]["power_state"] = "configured_unsynced" if not failed else "configured_with_errors"
