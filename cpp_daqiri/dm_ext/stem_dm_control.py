@@ -789,6 +789,15 @@ class DMControlBridge(object):
             return self.modes.preview(sequence, int(request["index"]))
         return self.modes.apply(int(request["index"]))  # the state poll right after this shows the new mode
 
+    def _note_gain_result(self, response):
+        """Camera tab line under the ZLP gain status: the last Apply result. It stays until the next Apply (the Status
+        tab Message line is overwritten by the next state poll, so a refusal there was never seen)."""
+        if self.mailbox.tags.get_string(REQUEST_COMMAND, "") != "camera_set_gain":
+            return
+        text = ("Apply: sent at " + time.strftime("%H:%M:%S")) if response.get("ok") else \
+            ("Apply REFUSED at {}: {}".format(time.strftime("%H:%M:%S"), response.get("error", "failed")))
+        self.mailbox.tags.set_string(_field(CAMERA_ROOT, "ZlpGainMessage"), text)
+
     def tick(self, now=None):
         now = time.monotonic() if now is None else float(now)
         try:
@@ -798,6 +807,7 @@ class DMControlBridge(object):
             sequence = self.mailbox.last_request_sequence
             self.mailbox.publish_response(sequence, response)
             self.mailbox.publish_error(response["error"])
+            self._note_gain_result(response)
             self.next_state_poll = now + self.state_poll_seconds
             return response
         if pending is not None:
@@ -820,6 +830,7 @@ class DMControlBridge(object):
             except Exception as error:
                 response = {"ok": False, "error": str(error)}
             self.mailbox.publish_response(sequence, response)
+            self._note_gain_result(response)
             if response.get("ok"):
                 self._publish_state(response)
             else:

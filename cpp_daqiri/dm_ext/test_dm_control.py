@@ -370,6 +370,29 @@ class BridgeTest(unittest.TestCase):
         )
         self.assertEqual(tags.get_long(RESPONSE_SEQUENCE), 1)
 
+    def test_gain_apply_result_stays_on_the_camera_tab(self):
+        tags = FakeTags()
+        initialize_defaults(tags)
+        mailbox = PersistentTagMailbox(tags)
+        client = FakeClient(state())
+        bridge = DMControlBridge(mailbox, client, state_poll_seconds=1.0)
+        tags.set_long(CAMERA_ROOT + ":GainPreset", 2)
+        tags.set_string(CAMERA_ROOT + ":GainWords", "1 2 3")
+        tags.set_string(REQUEST_COMMAND, "camera_set_gain")
+        tags.set_long(REQUEST_SEQUENCE, 1)
+        bridge.tick(now=10.0)
+        self.assertEqual(client.requests, [])
+        message = tags.get_string(CAMERA_ROOT + ":ZlpGainMessage")
+        self.assertIn("REFUSED", message)
+        self.assertIn("need 6 words, got 3", message)
+        bridge.tick(now=20.0)  # a later state poll keeps it
+        self.assertIn("REFUSED", tags.get_string(CAMERA_ROOT + ":ZlpGainMessage"))
+        tags.set_string(CAMERA_ROOT + ":GainWords", "0 0 0 0 0 1")
+        tags.set_long(REQUEST_SEQUENCE, 2)
+        bridge.tick(now=30.0)
+        self.assertEqual(client.requests[-1]["command"], "camera.set_gain")
+        self.assertIn("sent", tags.get_string(CAMERA_ROOT + ":ZlpGainMessage"))
+
     def test_bundled_palette_can_be_loaded_for_hybrid_execution(self):
         dm = FakeScriptDM()
         launch_control_palette(dm)

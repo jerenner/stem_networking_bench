@@ -130,6 +130,7 @@ class STEMDAQControlPalette : UIFrame
         self.DLGValue("ops-message", STEMReadString(ops + "Message", ""));
         // read-only, so refreshed every tick (the editable camera fields stay in ReloadSettings)
         self.DLGValue("gain-status", STEMReadString(STEMRoot() + ":Control:Camera:ZlpGainText", "ZLP gain: not reported yet"));
+        self.DLGValue("gain-message", STEMReadString(STEMRoot() + ":Control:Camera:ZlpGainMessage", ""));
     }
 
     void ReloadSettings(object self)
@@ -692,6 +693,7 @@ class STEMDAQControlPalette : UIFrame
         items.DLGAddElement(DLGGroupItems(STEMLabeledField("ZLP gain", gainChoice), DLGCreatePushButton("Apply ZLP gain...", "OnZlpGainApply")));
         items.DLGAddElement(STEMLabeledField("Custom words (6)", DLGCreateStringField(STEMReadString(STEMRoot() + ":Control:Camera:GainWords", "0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000"), 56).DLGIdentifier("gain-words")));
         items.DLGAddElement(DLGCreateStringField("ZLP gain: not reported yet", 72).DLGIdentifier("gain-status"));
+        items.DLGAddElement(DLGCreateStringField("", 72).DLGIdentifier("gain-message"));
         items.DLGAddElement(STEMLabeledField("Detector links", DLGCreateStringField("unknown", 28).DLGIdentifier("detector-links")));
         items.DLGAddElement(STEMLabeledField("Synchronized", DLGCreateStringField("no", 28).DLGIdentifier("detector-sync")));
         items.DLGAddElement(STEMLabeledField("Aligned", DLGCreateStringField("no", 28).DLGIdentifier("detector-aligned")));
