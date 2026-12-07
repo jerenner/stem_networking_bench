@@ -16,7 +16,10 @@ from typing import Any, Callable
 import zlp_gain  # same folder (scripts/): the ZLP gain last sent, for the dark comparison
 
 
-def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
+RECEIVER_STAGES = ("raw", "dark_subtracted", "dark_blr", "corrected", "thresholded", "counted")  # parse_processing_stage()
+
+
+def restart_stage_problems(updates: dict,
                            sensor_maps_available: list[str] | None = None) -> list[str]:
     """Settings of a restart that the receiver would REFUSE at start-up (it then exits and the supervisor loops in RESTARTING).
 
@@ -24,7 +27,7 @@ def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
       dark_subtracted  needs processor.subtract_dark_frame
       dark_blr         needs processor.subtract_dark_frame and processor.apply_blr_correction
       corrected / thresholded need a float processor path (any of dark, valid mask, BLR, dynamic mask on, or noop off)
-      raw_filtered     needs the bad-pixel filter mask available
+      any other stage name is refused (e.g. 'raw_filtered' of the removed bad-pixel filter, still in an old saved config)
       sensor_remap.map must be "none" or a map name listed by the receiver (sensor_maps_available; None = not checked)
     updates = the full restart payload as built by restart_updates() (burst_writer, thinned_stream, processor)."""
     proc = updates.get("processor", {}) or {}
@@ -49,8 +52,8 @@ def restart_stage_problems(updates: dict, bad_pixel_available: bool = True,
             problems.append(f"{label} 'dark_blr' needs {' and '.join(need)} ticked (Apply on restart tab)")
         elif stage in ("corrected", "thresholded") and not floaty:
             problems.append(f"{label} '{stage}' needs a float processing path (tick Subtract dark frame or Apply BLR, or untick 'No-op')")
-        elif stage == "raw_filtered" and not bad_pixel_available:
-            problems.append(f"{label} 'raw_filtered' needs the bad-pixel filter mask (receiver started without it)")
+        elif stage is not None and stage not in RECEIVER_STAGES:
+            problems.append(f"{label} '{stage}' is not a receiver stage (known: {', '.join(RECEIVER_STAGES)})")
     return problems
 
 
@@ -91,19 +94,14 @@ def flags_needed_for_stage_error(error: str) -> dict | None:
 def dark_mismatches(meta: dict | None, state: dict) -> list[str]:
     """Differences between how the loaded dark was taken (dark_meta of the dark builder) and what the receiver is doing now.
 
-    A dark must be taken in the state the data is taken in: same bad-pixel filter state, same sensor map, same tile list. meta None =
+    A dark must be taken in the state the data is taken in: same sensor map, same ZLP gain, same tile list. meta None =
     the dark has no metadata (taken before this feature): no comparison possible."""
     if not meta:
         return []
     out: list[str] = []
-    bp_now = (state.get("bad_pixel_filter") or {})
-    bp_dark = meta.get("bad_pixel_filter") or {}
-    if bp_dark and bp_now.get("available"):
-        if bool(bp_dark.get("enabled")) != bool(bp_now.get("enabled")):
-            out.append(f"the dark was taken with the bad-pixel filter {'ON' if bp_dark.get('enabled') else 'OFF'}, it is "
-                       f"{'ON' if bp_now.get('enabled') else 'OFF'} now")
-        elif bp_dark.get("enabled") and bp_dark.get("threshold") != bp_now.get("threshold"):
-            out.append(f"the dark was taken with filter threshold {bp_dark.get('threshold')}, it is {bp_now.get('threshold')} now")
+    if (meta.get("bad_pixel_filter") or {}).get("enabled"):  # darks made before 2026-12 from software-filtered bursts
+        out.append("the dark was built from bursts of the old software bad-pixel filter (removed; the firmware now restores "
+                   "the JESD replaced samples)")
     map_dark = (meta.get("sensor_remap") or {}).get("name", "none")
     map_now = (state.get("sensor_remap") or {}).get("name", "none")
     if meta.get("sensor_remap") is not None and map_dark != map_now:

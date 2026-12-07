@@ -791,8 +791,7 @@ __global__ void stem_extract_representative_and_sum_kernel(
     float* sum_output, uint32_t frames, uint32_t frame_pixels, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, double* accumulator, float* cumulative,
-    const uint32_t* zero_bits) {
+    float core_threshold, double* accumulator, float* cumulative) {
   const uint32_t stride = blockDim.x * gridDim.x;
   for (uint32_t pixel_idx = blockIdx.x * blockDim.x + threadIdx.x;
        pixel_idx < frame_pixels; pixel_idx += stride) {
@@ -805,9 +804,6 @@ __global__ void stem_extract_representative_and_sum_kernel(
       const uint64_t index =
           static_cast<uint64_t>(frame) * frame_pixels + pixel_idx;
       float value = static_cast<float>(input[index]) - dark_value;
-      if (zero_bits != nullptr && ((zero_bits[index >> 5] >> (index & 31)) & 1u)) {
-        value = 0.0f;  // sample the bad-pixel filter replaced: 0 after the dark subtraction
-      }
       if (apply_threshold && value <= threshold) { value = 0.0f; }
       if (frame == representative_frame_index) {
         representative_value = value;
@@ -837,7 +833,7 @@ void launch_stem_extract_representative_and_sum(
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
     float core_threshold, cudaStream_t stream, double* accumulator,
-    float* cumulative, const uint32_t* zero_bits) {
+    float* cumulative) {
   const uint64_t frame_pixels = static_cast<uint64_t>(height) * width;
   if (frames == 0 || frame_pixels == 0) { return; }
   const uint32_t threads = 256;
@@ -852,7 +848,7 @@ void launch_stem_extract_representative_and_sum(
           input, dark_frame, representative, sum, frames,
           static_cast<uint32_t>(frame_pixels), width, selected_frame,
           subtract_dark, apply_threshold, zlp_width, zlp_threshold,
-          core_threshold, accumulator, cumulative, zero_bits);
+          core_threshold, accumulator, cumulative);
   check_cuda_launch("stem_extract_representative_and_sum_kernel");
 }
 
@@ -862,11 +858,11 @@ void stem_extract_representative_and_sum(
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
     float core_threshold, cudaStream_t stream, double* accumulator,
-    float* cumulative, const uint32_t* zero_bits) {
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream, accumulator, cumulative, zero_bits);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -875,11 +871,11 @@ void stem_extract_representative_and_sum(
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
     float core_threshold, cudaStream_t stream, double* accumulator,
-    float* cumulative, const uint32_t* zero_bits) {
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream, accumulator, cumulative, zero_bits);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -888,145 +884,12 @@ void stem_extract_representative_and_sum(
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
     float core_threshold, cudaStream_t stream, double* accumulator,
-    float* cumulative, const uint32_t* zero_bits) {
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream, accumulator, cumulative, zero_bits);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
-
-// ---------------------------------------------------------------------------
-// Bad-pixel filter (see stem_kernels.h). One thread per pixel of the rows of
-// this phase (row % 3 == phase); the candidate mask is tested once per pixel,
-// then the thread walks the frames of the bucket.
-// ---------------------------------------------------------------------------
-__global__ void stem_bad_pixel_filter_int16_kernel(
-    int16_t* data, const uint8_t* candidates, uint32_t frames,
-    uint32_t height, uint32_t width, uint32_t phase, uint32_t threshold,
-    uint32_t radius, uint32_t excluded_edge_rows, uint32_t pattern_mask,
-    uint32_t pattern_value, unsigned long long* replaced,
-    bool filter_reference_rows, uint32_t* flag_bits) {
-  const uint32_t rows_in_phase = height > phase ? (height - phase + 2) / 3 : 0;
-  const uint32_t phase_pixels = rows_in_phase * width;
-  const uint32_t frame_pixels = height * width;
-  const uint32_t half_height = height / 2;
-  const uint32_t stride = blockDim.x * gridDim.x;
-  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < phase_pixels;
-       i += stride) {
-    const uint32_t row = phase + 3 * (i / width);
-    const uint32_t col = i % width;
-    const uint32_t pixel = row * width + col;
-    if (candidates[pixel] == 0) { continue; }
-    // Region of this row: the imaging rows of its half, or (filter_reference_rows) the reference block it belongs to.
-    uint32_t half_start, half_end;
-    if (row < excluded_edge_rows) {
-      if (!filter_reference_rows) { continue; }
-      half_start = 0; half_end = excluded_edge_rows;
-    } else if (row < half_height) {
-      half_start = excluded_edge_rows; half_end = half_height;
-    } else if (row < height - excluded_edge_rows) {
-      half_start = half_height; half_end = height - excluded_edge_rows;
-    } else {
-      if (!filter_reference_rows) { continue; }
-      half_start = height - excluded_edge_rows; half_end = height;
-    }
-    for (uint32_t frame = 0; frame < frames; ++frame) {
-      int16_t* image = data + static_cast<uint64_t>(frame) * frame_pixels;
-      const int value = image[pixel];
-      if ((static_cast<uint32_t>(value) & 0xFFFFu & pattern_mask) !=
-          pattern_value) {
-        continue;
-      }
-      int neighbours[8];
-      int count = 0;
-      for (uint32_t d = 1; d <= radius; ++d) {
-        if (row >= half_start + d) {
-          const int n = image[(row - d) * width + col];
-          if (n != 0) { neighbours[count++] = n; }
-        }
-        if (row + d < half_end) {
-          const int n = image[(row + d) * width + col];
-          if (n != 0) { neighbours[count++] = n; }
-        }
-      }
-      if (count == 0) { continue; }
-      for (int a = 1; a < count; ++a) {  // insertion sort, count <= 8
-        const int key = neighbours[a];
-        int b = a - 1;
-        while (b >= 0 && neighbours[b] > key) {
-          neighbours[b + 1] = neighbours[b];
-          --b;
-        }
-        neighbours[b + 1] = key;
-      }
-      const int median =
-          (count & 1) ? neighbours[count / 2]
-                      : (neighbours[count / 2 - 1] + neighbours[count / 2]) >> 1;
-      const int deviation = value - median;
-      if ((deviation < 0 ? -deviation : deviation) <= static_cast<int>(threshold)) {
-        continue;
-      }
-      image[pixel] = static_cast<int16_t>(median);
-      if (flag_bits != nullptr) {
-        const uint64_t bit = static_cast<uint64_t>(frame) * frame_pixels + pixel;
-        atomicOr(&flag_bits[bit >> 5], 1u << (bit & 31));
-      }
-      if (replaced != nullptr) { atomicAdd(replaced, 1ULL); }
-    }
-  }
-}
-
-void stem_bad_pixel_filter_int16(int16_t* data, const uint8_t* candidates,
-                                 uint32_t frames, uint32_t height,
-                                 uint32_t width, uint32_t threshold,
-                                 uint32_t radius, uint32_t excluded_edge_rows,
-                                 uint32_t pattern_mask, uint32_t pattern_value,
-                                 unsigned long long* replaced,
-                                 bool filter_reference_rows,
-                                 uint32_t* flag_bits, cudaStream_t stream) {
-  if (frames == 0 || height == 0 || width == 0 || radius == 0 || radius > 4 ||
-      data == nullptr || candidates == nullptr) {
-    return;
-  }
-  const uint32_t threads = 256;
-  for (uint32_t phase = 0; phase < 3; ++phase) {
-    const uint32_t rows_in_phase = height > phase ? (height - phase + 2) / 3 : 0;
-    const uint64_t phase_pixels = static_cast<uint64_t>(rows_in_phase) * width;
-    if (phase_pixels == 0) { continue; }
-    const uint64_t required_blocks = (phase_pixels + threads - 1) / threads;
-    const uint32_t blocks = static_cast<uint32_t>(
-        required_blocks > 65535ULL ? 65535ULL : required_blocks);
-    stem_bad_pixel_filter_int16_kernel<<<blocks, threads, 0, stream>>>(
-        data, candidates, frames, height, width, phase, threshold, radius,
-        excluded_edge_rows, pattern_mask, pattern_value, replaced,
-        filter_reference_rows, flag_bits);
-    check_cuda_launch("stem_bad_pixel_filter_int16_kernel");
-  }
-}
-
-__global__ void stem_zero_flagged_float_kernel(float* data,
-                                               const uint32_t* flag_bits,
-                                               uint64_t total_values) {
-  const uint64_t stride = static_cast<uint64_t>(blockDim.x) * gridDim.x;
-  for (uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-       i < total_values; i += stride) {
-    if ((flag_bits[i >> 5] >> (i & 31)) & 1u) { data[i] = 0.0f; }
-  }
-}
-
-void stem_zero_flagged_float(float* data, const uint32_t* flag_bits,
-                             uint32_t frames, uint32_t height, uint32_t width,
-                             cudaStream_t stream) {
-  const uint64_t total =
-      static_cast<uint64_t>(frames) * height * static_cast<uint64_t>(width);
-  if (total == 0 || data == nullptr || flag_bits == nullptr) { return; }
-  const uint32_t threads = 256;
-  const uint64_t required_blocks = (total + threads - 1) / threads;
-  const uint32_t blocks = static_cast<uint32_t>(
-      required_blocks > 65535ULL ? 65535ULL : required_blocks);
-  stem_zero_flagged_float_kernel<<<blocks, threads, 0, stream>>>(data, flag_bits, total);
-  check_cuda_launch("stem_zero_flagged_float_kernel");
-}
 
 }  // namespace stem

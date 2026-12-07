@@ -4,7 +4,7 @@ Purpose: see which reference rows are non-zero after the dark subtraction and wh
 import os, sys, glob, numpy as np, h5py
 bdir, outp = sys.argv[1], sys.argv[2]
 SEL = [("dark_subtracted", 43, 0), ("dark_subtracted", 48, 0), ("dark_subtracted", 48, 1), ("dark_blr", 45, 0),
-       ("raw_filtered", 41, 0), ("raw_filtered", 41, 1), ("raw", 40, 0), ("raw", 40, 1)]
+       ("raw", 40, 0), ("raw", 40, 1)]
 save = {}
 for stage, n, rx in SEL:
     p = os.path.join(bdir, f"stem_burst_rx{rx}_{n}_{stage}.h5")

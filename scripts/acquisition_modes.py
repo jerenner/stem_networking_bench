@@ -2,8 +2,7 @@
 """Named acquisition modes: one table of the settings each mode needs, a plan (what must change, in which order, restart or not) computed
 against the receiver state, and a one-line badge of the current state. Stdlib only; the GUI only calls these functions.
 
-A mode sets: bad-pixel filter on/off (only if the receiver has the mask), dark subtraction, BLR, the burst stage and the live-view stage, and
-whether the burst writer stays armed. The sensor map is NOT part of a mode (separate selection, start-up only).
+A mode sets: dark subtraction, BLR, the burst stage and the live-view stage, and whether the burst writer stays armed. The sensor map is NOT part of a mode (separate selection, start-up only).
 
 With float mode in the receiver (state.processor_state.runtime_switchable: processor.always_float + burst_writer.any_stage) every change is a
 runtime set_runtime request and no restart is needed; otherwise the plan lists a restart payload (processor flags + stages) instead.
@@ -15,24 +14,24 @@ from typing import Any
 
 MODES: dict[str, dict[str, Any]] = {
     "raw_bursts": {
-        "label": "Raw bursts (filtered)",
-        "description": "Integer raw_filtered bursts and live view; no dark/BLR processing. For data that is analysed offline.",
-        "filter": True, "dark": False, "blr": False, "burst_stage": "raw_filtered", "thin_stage": "raw_filtered",
+        "label": "Raw bursts",
+        "description": "Integer raw bursts and live view; no dark/BLR processing. For data that is analysed offline.",
+        "dark": False, "blr": False, "burst_stage": "raw", "thin_stage": "raw",
     },
     "processed_bursts": {
         "label": "Processed bursts (dark + BLR)",
         "description": "Float dark_blr bursts and live view with dark subtraction and BLR on.",
-        "filter": True, "dark": True, "blr": True, "burst_stage": "dark_blr", "thin_stage": "dark_blr",
+        "dark": True, "blr": True, "burst_stage": "dark_blr", "thin_stage": "dark_blr",
     },
     "live_only": {
         "label": "Live view only",
         "description": "Live view at dark_blr, burst writer disarmed.",
-        "filter": True, "dark": True, "blr": True, "burst_stage": None, "thin_stage": "dark_blr", "disarm": True,
+        "dark": True, "blr": True, "burst_stage": None, "thin_stage": "dark_blr", "disarm": True,
     },
     "dark_acquisition": {
         "label": "Dark acquisition",
-        "description": "raw_filtered bursts and live view, dark subtraction and BLR off: the state in which a dark is taken.",
-        "filter": True, "dark": False, "blr": False, "burst_stage": "raw_filtered", "thin_stage": "raw_filtered",
+        "description": "raw bursts and live view, dark subtraction and BLR off: the state in which a dark is taken.",
+        "dark": False, "blr": False, "burst_stage": "raw", "thin_stage": "raw",
     },
 }
 
@@ -50,10 +49,7 @@ def current_settings(state: dict) -> dict:
     """What the receiver is running now, in the vocabulary of a mode."""
     proc = state.get("processor_state") or {}
     eff = (state.get("effective_config") or {}).get("processor", {}) or {}
-    bp = state.get("bad_pixel_filter") or {}
     return {
-        "filter": bool(bp.get("enabled")),
-        "filter_available": bool(bp.get("available")),
         "dark": bool(proc.get("subtract_dark_frame", eff.get("subtract_dark_frame", False))),
         "blr": bool(proc.get("apply_blr_correction", eff.get("apply_blr_correction", False))),
         "burst_stage": (state.get("burst_writer") or {}).get("processing_stage"),
@@ -63,15 +59,10 @@ def current_settings(state: dict) -> dict:
 
 
 def _target(mode: dict, now: dict) -> dict:
-    """The mode's settings adapted to what the receiver offers (filter mask available?)."""
-    filter_on = bool(mode["filter"]) and now["filter_available"]
-    def stage(name):
-        if name == "raw_filtered" and not filter_on:
-            return "raw"  # no mask: unfiltered raw is the closest thing
-        return name
-    return {"filter": filter_on, "dark": mode["dark"], "blr": mode["blr"],
-            "burst_stage": stage(mode["burst_stage"]) if mode["burst_stage"] else now["burst_stage"],
-            "thin_stage": stage(mode["thin_stage"]), "disarm": bool(mode.get("disarm"))}
+    """The mode's settings (a mode without a burst stage keeps the current one)."""
+    return {"dark": mode["dark"], "blr": mode["blr"],
+            "burst_stage": mode["burst_stage"] if mode["burst_stage"] else now["burst_stage"],
+            "thin_stage": mode["thin_stage"], "disarm": bool(mode.get("disarm"))}
 
 
 def plan(state: dict, mode_name: str) -> dict:
@@ -81,10 +72,6 @@ def plan(state: dict, mode_name: str) -> dict:
     want = _target(mode, now)
     changes: list[str] = []
     problems: list[str] = []
-    if mode["filter"] and not now["filter_available"]:
-        problems.append("the bad-pixel filter mask is not available: raw bursts will be unfiltered 'raw'")
-    if want["filter"] != now["filter"]:
-        changes.append(f"bad-pixel filter: {'on' if now['filter'] else 'off'} -> {'on' if want['filter'] else 'off'}")
     for key, label in (("dark", "dark subtraction"), ("blr", "BLR correction")):
         if want[key] != now[key]:
             changes.append(f"{label}: {'on' if now[key] else 'off'} -> {'on' if want[key] else 'off'}")
@@ -108,8 +95,6 @@ def plan(state: dict, mode_name: str) -> dict:
 
     if runtime_switchable(state):
         reqs: list[dict] = []
-        if want["filter"] != now["filter"]:
-            reqs.append({"command": "set_runtime", "bad_pixel_filter": {"enabled": want["filter"]}})
         needs_off = (now["dark"] and not want["dark"]) or (now["blr"] and not want["blr"])
         # Turning a flag ON first, then the stages that need it; turning a flag OFF after the stages that no longer need it.
         if flags_change and not needs_off:
@@ -132,8 +117,6 @@ def plan(state: dict, mode_name: str) -> dict:
         result["restart_updates"] = updates
         problems.append("this receiver was started without float mode (processor.always_float): the change needs a receiver restart "
                         "(about 1 minute without data; take the dark again afterwards if the sensor map or tiles changed)")
-        if want["filter"] != now["filter"]:
-            result["requests"].append({"command": "set_runtime", "bad_pixel_filter": {"enabled": want["filter"]}})
     for needed_stage in (want["burst_stage"], want["thin_stage"]):
         missing = STAGE_NEEDS.get(needed_stage, set()) - {k for k, v in (("dark", want["dark"]), ("blr", want["blr"])) if v}
         if missing:
@@ -154,7 +137,7 @@ def matching_mode(state: dict) -> str | None:
     now = current_settings(state)
     for name, mode in MODES.items():
         want = _target(mode, now)
-        if (want["filter"] == now["filter"] and want["dark"] == now["dark"] and want["blr"] == now["blr"]
+        if (want["dark"] == now["dark"] and want["blr"] == now["blr"]
                 and want["burst_stage"] == now["burst_stage"] and want["thin_stage"] == now["thin_stage"]
                 and (not want["disarm"] or not now["burst_armed"])):
             return name
@@ -169,8 +152,7 @@ def badge(state: dict) -> str:
     remap = (state.get("sensor_remap") or {})
     dark = proc.get("dark_path") or ((state.get("effective_config") or {}).get("processor", {}) or {}).get("dark_frame_path") or "none"
     dark = str(dark).rsplit("/", 1)[-1]
-    filt = "filter ON" if now["filter"] else ("filter off" if now["filter_available"] else "no filter mask")
     dtype = "float32" if burst.get("output_float32") else "int16"
     return (f"bursts {now['burst_stage']} ({dtype}{', armed' if now['burst_armed'] else ''}) | live {now['thin_stage']} | "
-            f"dark {'ON' if now['dark'] else 'off'} ({dark}) | BLR {'ON' if now['blr'] else 'off'} | {filt} | {tile_count(state)} | "
+            f"dark {'ON' if now['dark'] else 'off'} ({dark}) | BLR {'ON' if now['blr'] else 'off'} | {tile_count(state)} | "
             f"sensor map {remap.get('name', 'none')} | {'runtime switching' if runtime_switchable(state) else 'restart needed for mode changes'}")

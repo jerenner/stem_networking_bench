@@ -239,7 +239,6 @@ def plan_alignment(
 
 STAGES = [
     "raw",
-    "raw_filtered",
     "dark_subtracted",
     "dark_blr",
     "corrected",
@@ -1013,7 +1012,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mode_combo.currentIndexChanged.connect(
             lambda index: self.mode_desc.setText(acquisition_modes.MODES[self.mode_names[index]]["description"]))
         self.mode_button = QtWidgets.QPushButton("Switch mode...")
-        self.mode_button.setToolTip("Shows exactly what will change (filter, dark, BLR, burst and live stages) before anything is sent. "
+        self.mode_button.setToolTip("Shows exactly what will change (dark, BLR, burst and live stages) before anything is sent. "
                                     "The sensor map is a separate start-up setting (Apply on restart tab).")
         self.mode_button.clicked.connect(self.switch_mode)
         modes_form.addRow(self.mode_button)
@@ -1023,36 +1022,15 @@ class MainWindow(QtWidgets.QMainWindow):
         sets_box = QtWidgets.QGroupBox("Capture set (N bursts per stage, with manifest)")
         sets_form = QtWidgets.QFormLayout(sets_box)
         self.capture_set_spec = add_row(sets_form, "Stages", QtWidgets.QLineEdit(
-            "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"))
+            "raw:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"))
         self.capture_set_spec.setToolTip(
-            "stage:count, comma separated. Dark subtraction / BLR / the bad-pixel filter are switched on where a stage needs them "
+            "stage:count, comma separated. Dark subtraction / BLR are switched on where a stage needs them "
             "(float mode needed). Writes a manifest (burst numbers per stage, flags, dark, sensor map, tiles) next to the bursts "
             "(<burst folder>/capture_sets) and in capture_sets/ beside the GUI.")
         self.capture_set_button = QtWidgets.QPushButton("Run capture set")
         self.capture_set_button.clicked.connect(self.run_capture_set_clicked)
         sets_form.addRow(self.capture_set_button)
         layout.addWidget(sets_box)
-
-        bad_pixel = QtWidgets.QGroupBox("Bad-pixel filter (raw samples, before every other step)")
-        bp_form = QtWidgets.QFormLayout(bad_pixel)
-        self.bp_status = QtWidgets.QLabel("state not read yet")
-        self.bp_status.setWordWrap(True)
-        self.bp_status.setObjectName("subtitle")
-        bp_form.addRow(self.bp_status)
-        self.bp_enable = add_row(bp_form, "Enable filter", QtWidgets.QCheckBox())
-        self.bp_enable.setToolTip(
-            "Replaces the quantized 'dot' words (128k-4) on the candidate ADC channels by the median of the pixel's half-column "
-            "neighbours. Everything downstream (dark, BLR, corrected, cumulative, 'raw_filtered' bursts) sees filtered data; "
-            "the 'raw' stage stays unfiltered. Take darks with the filter ON."
-        )
-        self.bp_threshold = add_row(bp_form, "Deviation threshold (counts)", spin(0, 4095, 64))
-        self.bp_threshold.setToolTip("A pixel is replaced only if it differs from the local median by MORE than this (both signs).")
-        self.bp_radius = add_row(bp_form, "Neighbour radius (rows)", spin(1, 4, 2))
-        self.bp_radius.setToolTip("Median of the same-half-column pixels within +-radius rows (zero-filled pixels ignored; edges use fewer).")
-        self.bp_apply = QtWidgets.QPushButton("Apply bad-pixel filter settings")
-        self.bp_apply.clicked.connect(self.apply_bad_pixel)
-        bp_form.addRow(self.bp_apply)
-        layout.addWidget(bad_pixel)
 
         processing = QtWidgets.QGroupBox("Processing (runtime, no restart)")
         proc_form = QtWidgets.QFormLayout(processing)
@@ -1069,7 +1047,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.proc_apply.clicked.connect(self.apply_processing)
         proc_form.addRow(self.proc_apply)
         layout.addWidget(processing)
-        self.bp_last = None  # (time, replaced, frames) of the previous state poll, for the replaced-per-frame rate
 
         thinned = QtWidgets.QGroupBox("Thinned visualization stream")
         form = QtWidgets.QFormLayout(thinned)
@@ -1952,17 +1929,6 @@ class MainWindow(QtWidgets.QMainWindow):
             message = f"igx copy FAILED ({error}); the local copy is saved"
         self.save_message.emit(message)
 
-    def apply_bad_pixel(self) -> None:
-        request = {
-            "command": "set_runtime",
-            "bad_pixel_filter": {
-                "enabled": self.bp_enable.isChecked(),
-                "threshold": self.bp_threshold.value(),
-                "radius": self.bp_radius.value(),
-            },
-        }
-        self.send_control("apply_bad_pixel", request)
-
     def run_capture_set_clicked(self) -> None:
         state = getattr(self, "last_state", None)
         if not state or not self.acquisition_running:
@@ -1984,7 +1950,7 @@ class MainWindow(QtWidgets.QMainWindow):
         answer = QtWidgets.QMessageBox.question(
             self, "Capture set",
             f"Take {total} burst(s): " + ", ".join(f"{stage} x{count}" for stage, count in spec)
-            + ".\n\nDark subtraction, BLR and the bad-pixel filter are switched on where a stage needs them and stay on afterwards; "
+            + ".\n\nDark subtraction and BLR are switched on where a stage needs them and stay on afterwards; "
               "the burst writer is left disarmed. Continue?")
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
@@ -2035,8 +2001,7 @@ class MainWindow(QtWidgets.QMainWindow):
         restart = plan["restart_updates"]
         if restart:
             guard = receiver_ops.restart_stage_problems(
-                restart, bad_pixel_available=bool((state.get("bad_pixel_filter") or {}).get("available", True)),
-                sensor_maps_available=None)
+                restart, sensor_maps_available=None)
             if guard:
                 QtWidgets.QMessageBox.warning(self, "Settings the receiver would refuse", "Nothing was sent:\n\n- " + "\n- ".join(guard))
                 return
@@ -2096,36 +2061,6 @@ class MainWindow(QtWidgets.QMainWindow):
             f"BLR {'ON' if info.get('apply_blr_correction') else 'off'}  |  dark: {dark}{age}"
             + (f"\nWARNING: {warning}" if warning else "")
         )
-
-    def update_bad_pixel_status(self, state: dict) -> None:
-        """Called on every state poll: status line, widget availability, and the raw_filtered stage entries."""
-        info = state.get("bad_pixel_filter") or {}
-        available = bool(info.get("available"))
-        enabled = bool(info.get("enabled"))
-        for widget in (self.bp_enable, self.bp_threshold, self.bp_radius, self.bp_apply):
-            widget.setEnabled(available)
-        if not available:
-            self.bp_status.setText(
-                "NOT AVAILABLE: the receiver was started without bad_pixel_filter.mask_path "
-                "(see scripts/make_bad_pixel_mask.py). 'raw_filtered' cannot be used."
-            )
-        else:
-            now = time.monotonic()
-            replaced, frames = int(info.get("replaced", 0)), int(info.get("frames_filtered", 0))
-            rate = ""
-            if enabled and self.bp_last is not None and frames > self.bp_last[2]:
-                rate = f"  |  {(replaced - self.bp_last[1]) / (frames - self.bp_last[2]):.1f} pixels replaced per frame"
-            self.bp_last = (now, replaced, frames)
-            self.bp_status.setText(
-                f"{'ENABLED' if enabled else 'disabled'}  |  threshold {info.get('threshold')}, radius {info.get('radius')}, "
-                f"{info.get('candidates', 0):,} candidate pixels  |  {replaced:,} replaced in {frames:,} frames{rate}"
-            )
-        # 'raw_filtered' only makes sense while the filter is on: grey it out otherwise (the receiver refuses it too)
-        for widget in (self.thin_stage, self.burst_stage):
-            model = widget.model()
-            index = widget.findText("raw_filtered")
-            if index >= 0 and hasattr(model, "item") and model.item(index) is not None:
-                model.item(index).setEnabled(enabled)
 
     def apply_thinned(self) -> None:
         request = {
@@ -2259,17 +2194,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self,
             "Take dark",
             "Is the camera dark (no beam)?\n\nA dark is only valid while the FPGA boards are "
-            "not restarted, resynced or re-aligned between the dark and the data."
-            + ("" if (state.get("bad_pixel_filter") or {}).get("enabled") or not (state.get("bad_pixel_filter") or {}).get("available")
-               else "\n\nWARNING: the bad-pixel filter is OFF, so this dark is built from UNFILTERED samples. Data taken later with the "
-                    "filter ON will not match it (switch the filter on first for filtered data)."),
+            "not restarted, resynced or re-aligned between the dark and the data.",
         )
         if answer != QtWidgets.QMessageBox.StandardButton.Yes:
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         container_dir = self.dark_options["container_dir"].rstrip("/")
-        # With the bad-pixel filter on, the dark must be built from the SAME filtered samples the live data go through.
-        burst_stage = "raw_filtered" if (state.get("bad_pixel_filter") or {}).get("enabled") else "raw"
+        burst_stage = "raw"
         tiles_now = (state.get("effective_config", {}).get("stem_rx") or {}).get("expected_tile_ids")
         self.dark_job = {
             "stage": "capturing",
@@ -2344,7 +2275,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if meta is None or mismatch:
             more = QtWidgets.QMessageBox.question(
                 self, "Load archived dark",
-                ("This dark has no recorded metadata (taken before it was recorded): its filter state, tiles and sensor map are unknown."
+                ("This dark has no recorded metadata (taken before it was recorded): its tiles, sensor map and ZLP gain are unknown."
                  if meta is None else "WARNING:\n- " + "\n- ".join(mismatch))
                 + "\n\nLoad it anyway?")
             if more != QtWidgets.QMessageBox.StandardButton.Yes:
@@ -3451,10 +3382,9 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Invalid restart settings", str(error))
             return
         # Refuse settings the receiver would reject at start-up (it would exit and the GUI would sit in RESTARTING)
-        bp = ((getattr(self, "last_state", None) or {}).get("bad_pixel_filter") or {})
         maps_available = list(((getattr(self, "last_state", None) or {}).get("sensor_remap") or {}).get("available", []))
         problems = receiver_ops.restart_stage_problems(
-            current, bad_pixel_available=bool(bp.get("available", True)), sensor_maps_available=maps_available)
+            current, sensor_maps_available=maps_available)
         if problems:
             QtWidgets.QMessageBox.warning(
                 self, "Settings the receiver would refuse",
@@ -3467,7 +3397,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if restart and pending:
                 staged = receiver_ops.restart_stage_problems(
                     (getattr(self, "last_state", None) or {}).get("pending_config") or {},
-                    bad_pixel_available=bool(bp.get("available", True)), sensor_maps_available=maps_available)
+                    sensor_maps_available=maps_available)
                 if staged:
                     QtWidgets.QMessageBox.warning(
                         self, "Staged settings the receiver would refuse",
@@ -3693,7 +3623,6 @@ class MainWindow(QtWidgets.QMainWindow):
             burst_label, burst_good = "IDLE", True
             self.burst_state.setToolTip("Burst capability is allocated but not armed.")
         self.burst_state.set_state(burst_label, burst_good)
-        self.update_bad_pixel_status(state)
         self.update_processing_status(state)
         self.update_mode_badge(state)
         self._sync_sensor_map_items(state)
@@ -3710,7 +3639,6 @@ class MainWindow(QtWidgets.QMainWindow):
             "instrument": state.get("instrument", {}),
             "supervisor": state.get("supervisor", {}),
             "acquisition": acquisition,
-            "bad_pixel_filter": state.get("bad_pixel_filter", {}),
             "burst_writer": {
                 key: burst[key]
                 for key in ["capability_enabled", "armed", "busy", "capacity_buckets", "stats"]
@@ -3741,10 +3669,6 @@ class MainWindow(QtWidgets.QMainWindow):
         ps = state.get("processor_state") or {}
         self.proc_dark.setChecked(bool(ps.get("subtract_dark_frame", False)))
         self.proc_blr.setChecked(bool(ps.get("apply_blr_correction", False)))
-        bp = state.get("bad_pixel_filter") or {}
-        self.bp_enable.setChecked(bool(bp.get("enabled", False)))
-        self.bp_threshold.setValue(int(bp.get("threshold", 64)))
-        self.bp_radius.setValue(int(bp.get("radius", 2)))
         self._set_combo(self.thin_stage, thinned["processing_stage"])
         self.thin_publish.setChecked(thinned["publishing"])
         self.thin_rate.setValue(thinned["total_refresh_hz"])

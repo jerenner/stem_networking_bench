@@ -37,7 +37,6 @@ number STEMStageIndex(string stage)
     if (stage == "dark_blr") return 2;
     if (stage == "corrected") return 3;
     if (stage == "thresholded") return 4;
-    if (stage == "raw_filtered") return 5;
     return 3;
 }
 
@@ -48,7 +47,6 @@ string STEMStageName(number index)
     if (index == 2) return "dark_blr";
     if (index == 3) return "corrected";
     if (index == 4) return "thresholded";
-    if (index == 5) return "raw_filtered";
     return "corrected";
 }
 
@@ -61,7 +59,6 @@ taggroup STEMStageChoice(string identifier, string initialStage)
     choice.DLGAddChoiceItemEntry("dark_blr");
     choice.DLGAddChoiceItemEntry("corrected");
     choice.DLGAddChoiceItemEntry("thresholded");
-    choice.DLGAddChoiceItemEntry("raw_filtered");
     return choice;
 }
 
@@ -316,13 +313,13 @@ class STEMDAQControlPalette : UIFrame
     }
 
     // "Run capture set...": N bursts per stage on the first receiver, done by the ops sidecar (same code as the Qt GUI).
-    // Anything that would refuse (no float mode, filter mask missing, burst armed, not running) is checked by the sidecar
+    // Anything that would refuse (no float mode, burst armed, not running) is checked by the sidecar
     // before a burst is taken; the reason then appears in the Message line.
     void OnCaptureSet(object self)
     {
         string spec = self.LookupElement("set-spec").DLGGetStringValue();
         GetPersistentTagGroup().TagGroupSetTagAsString(STEMRoot() + ":Control:Ops:CaptureSpec", spec);
-        string text = "Take these bursts (stage:count): " + spec + "\n\nDark subtraction, BLR and the bad-pixel filter are switched on where a stage needs them and STAY ON afterwards; the burst writer is left disarmed.\n\nA manifest (burst numbers per stage, flags, dark, sensor map, tiles) is saved beside the sidecar (dm_ext\\capture_sets) and in <burst folder>/capture_sets on the receiver host.\n\nContinue?";
+        string text = "Take these bursts (stage:count): " + spec + "\n\nDark subtraction and BLR are switched on where a stage needs them and STAY ON afterwards; the burst writer is left disarmed.\n\nA manifest (burst numbers per stage, flags, dark, sensor map, tiles) is saved beside the sidecar (dm_ext\\capture_sets) and in <burst folder>/capture_sets on the receiver host.\n\nContinue?";
         if (!OKCancelDialog(text))
             return;
         self.DLGValue("set-result", "");
@@ -336,8 +333,6 @@ class STEMDAQControlPalette : UIFrame
         tags.TagGroupSetTagAsString(root + "DarkNote", self.LookupElement("dark-note").DLGGetStringValue());
         tags.TagGroupSetTagAsBoolean(root + "DarkKeepRaw", self.LookupElement("dark-keep-raw").DLGGetValue());
         string text = "Is the camera dark (no beam)?\n\nA dark is only valid while the FPGA boards are not restarted, resynced or re-aligned between the dark and the data.";
-        string warning = STEMReadString(STEMRoot() + ":State:Dark:FilterWarning", "");
-        if (warning != "") text = text + "\n\n" + warning;
         if (!OKCancelDialog(text + "\n\nTake the dark now? (about 1-5 minutes; loading it is a separate step)"))
             return;
         self.QueueCommand("ops_take_dark");
@@ -667,7 +662,7 @@ class STEMDAQControlPalette : UIFrame
     {
         taggroup items;
         taggroup box = DLGCreateBox("Capture set (N bursts per stage, with manifest; ops sidecar)", items);
-        items.DLGAddElement(STEMLabeledField("Stages", DLGCreateStringField(STEMReadString(STEMRoot() + ":Control:Ops:CaptureSpec", "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"), 56).DLGIdentifier("set-spec")));
+        items.DLGAddElement(STEMLabeledField("Stages", DLGCreateStringField(STEMReadString(STEMRoot() + ":Control:Ops:CaptureSpec", "raw:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"), 56).DLGIdentifier("set-spec")));
         items.DLGAddElement(DLGGroupItems(DLGCreatePushButton("Run capture set...", "OnCaptureSet"), DLGCreatePushButton("Abort", "OnOpsAbort")));
         items.DLGAddElement(STEMLabeledField("Result", DLGCreateStringField("", 56).DLGIdentifier("set-result")));
         items.DLGAddElement(STEMLabeledField("Message", DLGCreateStringField("", 56).DLGIdentifier("set-message")));

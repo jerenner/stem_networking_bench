@@ -149,8 +149,6 @@ class RestartTabTest(unittest.TestCase):
     def test_mode_switch_confirms_then_sends_the_requests_one_by_one(self) -> None:
         self.state["processor_state"] = {"always_float": True, "runtime_switchable": True, "subtract_dark_frame": False,
                                           "apply_blr_correction": False, "dark_loaded": False, "dark_path": ""}
-        self.state["bad_pixel_filter"] = {"available": True, "enabled": True, "threshold": 0, "radius": 2, "candidates": 1,
-                                          "replaced": 0, "frames_filtered": 0}
         w = self.loaded()
         self.assertIn("runtime switching", w.mode_badge.text())
         w.mode_combo.setCurrentIndex(w.mode_names.index("processed_bursts"))

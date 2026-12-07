@@ -38,8 +38,8 @@ def analyse(path, thresh, csv, max_csv):
             return
         stage = ds.attrs.get("processing_stage")
         stage = stage.decode() if isinstance(stage, bytes) else stage
-        if stage not in (None, "raw", "raw_filtered"):
-            print(f"!! processing_stage={stage}: this tool is for RAW (or raw_filtered) bursts")
+        if stage not in (None, "raw"):
+            print(f"!! processing_stage={stage}: this tool is for RAW bursts")
             return
         x = ds[...]
     x = x.view(np.int16) if x.dtype.itemsize == 2 and x.dtype != np.int16 else x.astype(np.int16, copy=False)

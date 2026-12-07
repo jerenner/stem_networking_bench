@@ -57,10 +57,10 @@ class CaptureSetTests(unittest.TestCase):
         client.state["burst_writer"]["next_capture_number"] = 40
         host = UploadHost()
         svc = self.service(client, host)
-        self.assertTrue(svc.capture_set("raw_filtered:2, dark_blr:1")["ok"])
+        self.assertTrue(svc.capture_set("raw:2, dark_blr:1")["ok"])
         op = svc.operation.view()
         self.assertEqual(op["state"], "done", op)
-        self.assertEqual(op["result"]["numbers"], "raw_filtered 40-41, dark_blr 42-42")
+        self.assertEqual(op["result"]["numbers"], "raw 40-41, dark_blr 42-42")
         self.assertEqual(op["result"]["warnings"], [])
         manifest = json.load(open(op["result"]["local_path"]))
         self.assertEqual([e["burst_numbers"] for e in manifest["entries"]], [[40, 41], [42]])
@@ -68,7 +68,6 @@ class CaptureSetTests(unittest.TestCase):
         self.assertEqual(len(manifest["entries"][0]["files"]), 4)
         proc = client.state["processor_state"]
         self.assertTrue(proc["subtract_dark_frame"] and proc["apply_blr_correction"])  # switched on, stay on
-        self.assertTrue(client.state["bad_pixel_filter"]["enabled"])
         self.assertFalse(client.state["burst_writer"]["armed"])
         remote = "~/jrenner/stem_daqiri_run/bursts/capture_sets/" + op["result"]["manifest"]
         self.assertEqual(host.files[remote], manifest)  # same manifest on the receiver host

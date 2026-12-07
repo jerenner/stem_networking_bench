@@ -119,7 +119,7 @@ def main() -> None:
                     return None
             stage_attr = ds.attrs.get("processing_stage")
             burst_meta = {"burst_stage": stage_attr.decode() if isinstance(stage_attr, bytes) else stage_attr,
-                          "bad_pixel_filter": attr_json("bad_pixel_filter"), "sensor_remap": attr_json("sensor_remap")}
+                          "sensor_remap": attr_json("sensor_remap")}
             cov = frame_coverage(ds)
             best = float(cov.max())
             sel = np.flatnonzero(cov >= best - o.coverage_tolerance) if best > 0 else np.array([], dtype=int)

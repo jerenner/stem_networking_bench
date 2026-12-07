@@ -10,7 +10,7 @@ import h5py
 
 H, W = 1024, 3840
 SPEC = {   # stage -> burst numbers (2026-11-11 evening, 21:15-21:55 PST)
-    "raw": [35, 39, 40], "raw_filtered": [41],
+    "raw": [35, 39, 40],
     "dark_subtracted": [43, 48], "dark_blr": [44, 45], "corrected": [46, 49], "thresholded": [47, 50],
 }
 DARKS = ["dark_20261111_212748", "dark_20261111_211546"]   # newest = the one handed to the receiver (check), the one before

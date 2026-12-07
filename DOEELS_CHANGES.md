@@ -17,7 +17,6 @@ offline only.
 | Feature | Files | Status |
 |---|---|---|
 | Cumulative product: float64 GPU running sum of the per-bucket sums, image part `cumulative` + `accumulation{epoch,buckets,frames,effective_frames,stage}` metadata, runtime restart | rx/stem_rx_main.cpp, rx/stem_aux_output.* (paths under cpp_daqiri/) | deployed 11-05 |
-| Bad-pixel filter: stage `raw_filtered`; on RTL ADC channels 3/7 replaces words with `(v & 0x7F) == 0x7C` that differ from the neighbour median (JESD /K28.3/ /K28.7/ character-replacement leak, see below); flagged samples set to 0 after dark subtraction | common/stem_kernels.cu, scripts/make_bad_pixel_mask.py, scripts/bad_pixel_filter_ref.py | deployed 11-07 (threshold 0) |
 | BLR window fix: baseline used rows 0..29 / 994..1023, which include the pattern and meta rows; now rows 2..31 / 992..1021 (`processor.blr_edge_skip_rows`, default 2) | common/stem_kernels.cu, tests/test_sample_kernels.py | deployed 11-11 |
 | Burst numbering: persisted `{capture}` counter shared by all receivers of a process, never overwrites (`H5F_ACC_EXCL`, `_dupN`), `next_capture_number` in state, `capture_index_base` on arm | rx/stem_capture_counter.h, tests/test_capture_counter.cpp | deployed 11-11; cross-host untested |
 | Sensor remap in the tile gather (site map `10c-site1-H5`, LBNL map `10c`, `none`): column LUT + per-column vertical flip, mask files remapped at load, `sensor_remap{name,enabled,hash}` in state, burst attrs and thinned metadata | common/stem_sensor_remap.h, configs/sensor_remaps.json, cpp_daqiri/scripts/make_receiver_remap.py | deployed 11-12 |
@@ -76,10 +75,13 @@ tab, camera gain words. 93 tests: see `dm_ext/test_dm_*.py`. VM helpers in `dm_e
 
 ## Findings that matter for the receiver
 
-- Single-pixel "dots" on RTL channels 3 and 7 are the ADS52J90 JESD character replacement
+- Single-pixel "dots" on RTL channels 3 and 7 were the ADS52J90 JESD character replacement
   (reg 0x49 = 0x1804 written by the camera's `sensor_adc_config.sh`) passing through the FPGA
-  JESD receiver. A firmware build with `ENABLE_CHAR_REPLACE => 1` is in preparation; the software
-  filter can then be switched off.
+  JESD receiver. Fixed in the firmware (`ENABLE_CHAR_REPLACE => 1`). The software workaround that
+  was here from 2026-11-07 (a bad-pixel filter with stage `raw_filtered`, set_runtime
+  `bad_pixel_filter`, mask files) has been removed from the receiver, GUIs, DM and scripts
+  (2026-12-07, branch `claude/no-bitError-filter`). A `bad_pixel_filter` block left in a YAML is ignored;
+  `raw_filtered` is no longer a stage. Darks built from filtered bursts are flagged: take a new dark.
 - Receiver 1 loses ~3.5 % of every bucket at the Arista egress queue of its port (Et47/1); not a
   receiver bug, not fixed. Zero-filled tiles then enter the cumulative as -dark.
 - The firmware 100G link stopped 21,836 s (6 h 04 min) after configuration; cause found in the

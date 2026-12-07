@@ -29,12 +29,11 @@ else
   [ -n "$(tail -c1 "$CFG")" ] && echo >> "$CFG"
   cat >> "$CFG" <<'EOC'
 
-# Sensor remap: the RECEIVER puts the pixels into sensor order in the tile gather (before dark/BLR/filter). map: none | 10c-site1-H5 (installation
+# Sensor remap: the RECEIVER puts the pixels into sensor order in the tile gather (before dark/BLR). map: none | 10c-site1-H5 (installation
 # site) | 10c (LBNL). Changeable in the GUI (Apply on restart tab -> Sensor map). A dark must be taken with the same map. file = tables inside the container.
 sensor_remap:
   map: none
   file: "/data/darks/sensor_remaps.json"
-  masks_native: true
 EOC
   echo "added the sensor_remap: block to $CFG"
 fi

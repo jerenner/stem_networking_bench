@@ -1,6 +1,6 @@
 """READ-ONLY (runs ON igx-daq2): per-column statistics of the ZLP block for every processing layer of a burst set.
 
-Question: is the column structure seen in the accumulated counted (thresholded) frames already present in raw, raw_filtered, dark_subtracted,
+Question: is the column structure seen in the accumulated counted (thresholded) frames already present in raw, dark_subtracted,
 dark_blr, corrected? Is noise or signal gain a function of the sensor column? For every burst (stage N, receiver rx) and the 768 native ZLP columns
 (4 read passes x 192) it reduces the frames to:
   mu_col   mean over the present imaging rows of the temporal mean of each pixel
@@ -10,7 +10,7 @@ dark_blr, corrected? Is noise or signal gain a function of the sensor column? Fo
   bin_mu / bin_var / bin_n  [768, NB] photon-transfer data: pixels of the column sorted into NB bins of their temporal mean; mean of mean, mean of variance, count
   row_mu   [1024] mean over the ZLP columns of the temporal mean, per row (beam profile along the rows)
 Pixels that no frame of the RAW burst of the same receiver fills (missing tiles, master-only half) are ignored in all layers.
-usage: python zlp_layers.py BURSTDIR OUT.npz [--list] [--spec 131:raw,132:raw_filtered,133:dark_subtracted,...]
+usage: python zlp_layers.py BURSTDIR OUT.npz [--list] [--spec 131:raw,133:dark_subtracted,...]
 """
 import argparse
 import glob
@@ -24,7 +24,7 @@ import numpy as np
 H, ZLP = 1024, 768
 NB = 12
 IMAGING = np.r_[32:512, 512:992]
-DEFAULT_SPEC = "131:raw,132:raw_filtered,133:dark_subtracted,134:dark_subtracted,135:dark_blr,136:corrected,137:thresholded"
+DEFAULT_SPEC = "131:raw,133:dark_subtracted,134:dark_subtracted,135:dark_blr,136:corrected,137:thresholded"
 
 
 def find_file(burstdir, number, rx):
@@ -125,7 +125,7 @@ def main():
         del Z
     for number, stage in spec:
         for rx in rxs:
-            Z, attr, cov = load_zlp(find_file(o.burstdir, number, rx), integer_stage=stage in ("raw", "raw_filtered"))
+            Z, attr, cov = load_zlp(find_file(o.burstdir, number, rx), integer_stage=stage == "raw")
             red = reduce_burst(Z, present[rx])
             key = f"{stage}_{number}_rx{rx}"
             for name, arr in red.items():

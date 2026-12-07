@@ -1,6 +1,6 @@
 @echo off
 rem READ-ONLY: is the pattern row one unbroken up-down square wave across the whole row in sensor order? (checks the sensor map and the alignment)
-rem Prerequisite: Align frames done, then ONE raw (or raw_filtered) burst taken under the sensor map (Live controls: burst stage raw, 1 capture, Arm). Output: pattern_row_check_results.txt
+rem Prerequisite: Align frames done, then ONE raw burst taken under the sensor map (Live controls: burst stage raw, 1 capture, Arm). Output: pattern_row_check_results.txt
 cd /d "%~dp0"
 call :main > "%~dp0pattern_row_check_results.txt" 2>&1
 type "%~dp0pattern_row_check_results.txt"

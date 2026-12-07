@@ -45,7 +45,7 @@ MODE_ROOT = TAG_ROOT + ":Control:Mode"
 MODE_STATE_ROOT = TAG_ROOT + ":State:Mode"
 DARK_STATE_ROOT = TAG_ROOT + ":State:Dark"
 BURST_STATE_ROOT = TAG_ROOT + ":State:Burst"
-DEFAULT_CAPTURE_SPEC = "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"  # the Qt GUI's default
+DEFAULT_CAPTURE_SPEC = "raw:3,dark_subtracted:3,dark_blr:3,corrected:3,thresholded:3"  # the Qt GUI's default
 
 STAGES = (
     "raw",
@@ -53,7 +53,6 @@ STAGES = (
     "dark_blr",
     "corrected",
     "thresholded",
-    "raw_filtered",  # bad-pixel filtered integer raw (used by the Raw bursts and Dark acquisition modes)
 )
 
 
@@ -363,22 +362,17 @@ def initialize_defaults(tags):
 
 
 def publish_dark_state(tags, state):
-    """Loaded dark as the receiver reports it (Dark tab) + the warning text for the Take dark confirmation."""
+    """Loaded dark as the receiver reports it (Dark tab)."""
     proc = state.get("processor_state") or {}
     eff = (state.get("effective_config") or {}).get("processor", {}) or {}
     path = proc.get("dark_path") or eff.get("dark_frame_path") or ""
     on = bool(proc.get("subtract_dark_frame", eff.get("subtract_dark_frame", False)))
     loaded = proc.get("dark_loaded_unix")
-    bp = state.get("bad_pixel_filter") or {}
     tags.set_string(_field(DARK_STATE_ROOT, "Path"), path or "none (all zeros)")
     tags.set_string(_field(DARK_STATE_ROOT, "Subtracting"), "ON" if on else "off")
     tags.set_string(_field(DARK_STATE_ROOT, "LoadedAt"),
                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(loaded)) if loaded and loaded > 1 else "at receiver start")
     tags.set_string(_field(DARK_STATE_ROOT, "ReceiverWarning"), str(proc.get("dark_remap_warning") or ""))
-    tags.set_string(_field(DARK_STATE_ROOT, "FilterWarning"),
-                    "" if bp.get("enabled") or not bp.get("available") else
-                    "WARNING: the bad-pixel filter is OFF, so this dark is built from UNFILTERED samples. Data taken later with "
-                    "the filter ON will not match it (switch the filter on first for filtered data).")
 
 
 def publish_burst_counter(tags, state):

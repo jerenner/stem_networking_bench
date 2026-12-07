@@ -8,14 +8,13 @@ import capture_set as cs  # noqa: E402
 
 
 class FakeReceiver:
-    """Just enough of the control protocol: set_runtime processor / bad_pixel_filter / burst_writer arm|disarm|abort."""
+    """Just enough of the control protocol: set_runtime processor / burst_writer arm|disarm|abort."""
 
-    def __init__(self, switchable=True, filter_available=True, receivers=2, stall=False):
+    def __init__(self, switchable=True, receivers=2, stall=False):
         self.s = {
             "ok": True,
             "processor_state": {"runtime_switchable": switchable, "subtract_dark_frame": False, "apply_blr_correction": False,
                                 "dark_path": "/data/darks/d.h5", "dark_loaded_unix": 1},
-            "bad_pixel_filter": {"available": filter_available, "enabled": False, "threshold": 0, "radius": 2},
             "burst_writer": {"capability_enabled": True, "armed": False, "busy": False, "processing_stage": "raw",
                              "output_float32": False, "next_capture_number": 100, "stats": {"captures_written": 0},
                              "threshold": {"zlp": 5.0, "core_loss": 12.5}},
@@ -31,8 +30,6 @@ class FakeReceiver:
         b = self.s["burst_writer"]
         if "processor" in request:
             self.s["processor_state"].update(request["processor"])
-        if "bad_pixel_filter" in request:
-            self.s["bad_pixel_filter"].update(request["bad_pixel_filter"])
         if "burst_writer" in request:
             node = request["burst_writer"]
             if node.get("action") == "arm":
@@ -41,7 +38,7 @@ class FakeReceiver:
                 if any(not self.s["processor_state"].get(k) for k in need):
                     return {"ok": False, "error": f"{stage} requires flags"}
                 b["processing_stage"] = stage
-                b["output_float32"] = stage not in ("raw", "raw_filtered")
+                b["output_float32"] = stage != "raw"
                 if not self.stall:
                     count = node["capture_count"]
                     b["next_capture_number"] += count
@@ -62,19 +59,18 @@ class CaptureSetTest(unittest.TestCase):
                                   sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0], timeout_per_capture=5.0)
 
     def test_parse(self):
-        self.assertEqual(cs.parse_spec("raw_filtered:3, dark_blr:2\ncorrected"), [("raw_filtered", 3), ("dark_blr", 2), ("corrected", 1)])
-        for bad in ("", "nope:1", "raw:0", "raw:x"):
+        self.assertEqual(cs.parse_spec("raw:3, dark_blr:2\ncorrected"), [("raw", 3), ("dark_blr", 2), ("corrected", 1)])
+        for bad in ("", "nope:1", "raw:0", "raw:x", "raw_filtered:1"):  # raw_filtered: stage of the removed filter
             with self.assertRaises(cs.CaptureSetError):
                 cs.parse_spec(bad)
 
     def test_numbers_per_stage_and_flag_switching(self):
         r = FakeReceiver()
-        m = self.run_set(r, "raw_filtered:3,dark_subtracted:2,dark_blr:2")
+        m = self.run_set(r, "raw:3,dark_subtracted:2,dark_blr:2")
         by_stage = {e["stage"]: e["burst_numbers"] for e in m["entries"]}
-        self.assertEqual(by_stage["raw_filtered"], [100, 101, 102])
+        self.assertEqual(by_stage["raw"], [100, 101, 102])
         self.assertEqual(by_stage["dark_subtracted"], [103, 104])
         self.assertEqual(by_stage["dark_blr"], [105, 106])
-        self.assertTrue(r.s["bad_pixel_filter"]["enabled"])                       # switched on for raw_filtered
         self.assertTrue(r.s["processor_state"]["apply_blr_correction"])            # switched on for dark_blr
         self.assertEqual(m["entries"][2]["files"][:2], ["/data/b_rx0_105_dark_blr.h5", "/data/b_rx1_105_dark_blr.h5"])
         self.assertEqual(m["entries"][0]["burst_threshold"], {"zlp": 5.0, "core_loss": 12.5})   # recorded for the thresholded stage
@@ -87,10 +83,6 @@ class CaptureSetTest(unittest.TestCase):
             self.run_set(r, "raw:1,dark_blr:1")
         self.assertIn("without a restart", str(ctx.exception))
         self.assertFalse(any("burst_writer" in q for q in r.log))
-
-    def test_needs_the_filter_mask_for_raw_filtered(self):
-        with self.assertRaises(cs.CaptureSetError):
-            self.run_set(FakeReceiver(filter_available=False), "raw_filtered:1")
 
     def test_timeout_aborts(self):
         r = FakeReceiver(stall=True)

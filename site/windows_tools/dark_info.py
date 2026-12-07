@@ -16,7 +16,6 @@ with h5py.File(path, "r") as f:
         ctx = meta.get("context") or {}
         tiles = ctx.get("tile_ids")
         print("burst stage      :", meta.get("burst_stage"))
-        print("bad-pixel filter :", meta.get("bad_pixel_filter"))
         print("sensor map       :", meta.get("sensor_remap"))
         print("tiles            :", None if tiles is None else f"{len(tiles)} tile ids {tiles[:3]}...{tiles[-3:]}")
         print("master_only      :", ctx.get("master_only"), "| flags at the time: dark", ctx.get("subtract_dark_frame"), "BLR", ctx.get("apply_blr_correction"))

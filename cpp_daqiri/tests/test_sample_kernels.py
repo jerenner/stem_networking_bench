@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
       launch(1, [&] {
         stem_extract_representative_and_sum_kernel(input.data(), dark.data(),
             representative.data(), sums.data(), frames, size, width, 1,
-            subtract_dark, threshold, 2, -2, 1, nullptr, nullptr, nullptr);  // accumulator, cumulative, zero_bits unused here
+            subtract_dark, threshold, 2, -2, 1, nullptr, nullptr);  // accumulator, cumulative unused here
       });
       for (uint32_t pixel = 0; pixel < size; ++pixel) {
         float sum = 0;

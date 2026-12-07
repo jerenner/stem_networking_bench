@@ -84,8 +84,7 @@ def evaluate(state, index):
     steps = list(plan["requests"])
     if restart:
         guard = receiver_ops.restart_stage_problems(
-            restart, bad_pixel_available=bool((state.get("bad_pixel_filter") or {}).get("available", True)),
-            sensor_maps_available=None)
+            restart, sensor_maps_available=None)
         if guard:
             return False, "Settings the receiver would refuse - nothing will be sent:\n- " + "\n- ".join(guard), [], ""
         steps.append({"command": "stage_restart", "updates": restart})

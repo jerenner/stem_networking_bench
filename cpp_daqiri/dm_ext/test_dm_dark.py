@@ -19,8 +19,8 @@ from test_dm_modes import MockClient  # noqa: E402
 
 OPTIONS = {"host": "daquser@igx-daq2", "repo": "/home/daquser/stem_networking_bench", "archive_dir": "/data/darks_host",
            "container_dir": "/data/darks"}
-DARK_META = {"bad_pixel_filter": {"enabled": True, "threshold": 64}, "sensor_remap": {"name": "none"},
-             "context": {"tile_ids": None}}
+DARK_META = {"sensor_remap": {"name": "none"}, "context": {"tile_ids": None}}
+OLD_FILTER_META = dict(DARK_META, bad_pixel_filter={"enabled": True, "threshold": 0})  # a dark made before the filter was removed
 
 
 class Run(object):
@@ -31,21 +31,22 @@ class Run(object):
 class FakeDarkHost(object):
     """Records the commands; answers the dark builder with a result line and index.jsonl greps with DARK_META."""
 
-    def __init__(self, ok=True, unreachable=False):
+    def __init__(self, ok=True, unreachable=False, meta=None):
         self.commands, self.ok, self.unreachable = [], ok, unreachable
+        self.meta = DARK_META if meta is None else meta
 
     def __call__(self, command, timeout):
         self.commands.append(command)
         if self.unreachable:
             raise OSError("ssh: connect to host igx-daq2 port 22: timed out")
         if "index.jsonl" in command:
-            return Run(json.dumps({"stamp": "x", "dark_meta": DARK_META}) + "\n")
+            return Run(json.dumps({"stamp": "x", "dark_meta": self.meta}) + "\n")
         if not self.ok:
             return Run("", "Traceback ...\nValueError: no complete frames")
         stamp = re.search(r"--stamp (\S+)", command).group(1)
         result = {"ok": True, "container_path": f"/data/darks/dark_{stamp}.h5", "frames_used": 120, "frames_in_burst": 128,
                   "source_burst": "rx0", "coverage": 1.0, "noise_median": 2.5, "noise_p99": 9.0, "blinker_pixels": 3,
-                  "dark_meta": DARK_META}
+                  "dark_meta": self.meta}
         return Run("building...\n" + json.dumps(result) + "\n")
 
 
@@ -84,7 +85,6 @@ class MockBurstSimulationTests(unittest.TestCase):
 class TakeDarkTests(unittest.TestCase):
     def test_full_flow_restores_burst_settings_and_reports_the_dark(self):
         client = SimulatingClient(always_float=True)
-        mock.handle(client.state, {"command": "set_runtime", "bad_pixel_filter": {"enabled": True}})
         before = {k: client.state["burst_writer"][k] for k in ops.BURST_KEYS}
         host = FakeDarkHost()
         svc = service(client, host)
@@ -92,7 +92,7 @@ class TakeDarkTests(unittest.TestCase):
         op = svc.operation.view()
         self.assertEqual(op["state"], "done", op)
         arm = next(r for r in client.sent() if r.get("burst_writer", {}).get("action") == "arm")
-        self.assertEqual(arm["burst_writer"]["processing_stage"], "raw_filtered")  # filter on -> filtered samples
+        self.assertEqual(arm["burst_writer"]["processing_stage"], "raw")
         self.assertTrue(arm["burst_writer"]["filepath_template"].startswith("/data/darks/raw/dark_"))
         self.assertEqual({k: client.state["burst_writer"][k] for k in ops.BURST_KEYS}, before)
         build = next(c for c in host.commands if "take_dark_from_bursts" in c)
@@ -104,13 +104,11 @@ class TakeDarkTests(unittest.TestCase):
         self.assertEqual(op["result"]["mismatch"], [])
         self.assertFalse(any(r.get("processor") for r in client.sent()))  # NOT loaded: that is a separate confirmed step
 
-    def test_filter_off_uses_raw(self):
+    def test_dark_of_the_old_software_filter_is_reported(self):
         client = SimulatingClient(always_float=True)
-        svc = service(client)
+        svc = service(client, FakeDarkHost(meta=OLD_FILTER_META))
         svc.take_dark()
-        arm = next(r for r in client.sent() if r.get("burst_writer", {}).get("action") == "arm")
-        self.assertEqual(arm["burst_writer"]["processing_stage"], "raw")
-        self.assertIn("filter ON, it is OFF now", svc.operation.view()["result"]["mismatch"][0])  # dark_meta says ON, receiver now OFF
+        self.assertIn("old software bad-pixel filter", svc.operation.view()["result"]["mismatch"][0])
 
     def test_preconditions_refuse_before_anything_is_sent(self):
         client = SimulatingClient(always_float=False)  # float burst output, no float mode
@@ -176,20 +174,17 @@ class LoadDarkTests(unittest.TestCase):
 
 
 class DarkDisplayTests(unittest.TestCase):
-    def test_receiver_dark_state_and_filter_warning(self):
+    def test_receiver_dark_state(self):
         client = SimulatingClient(always_float=True)
         tags = FakeTags()
         state = client.request({"command": "get_state"})
         ctl.publish_dark_state(tags, state)
         self.assertEqual(tags.get_string(ctl.DARK_STATE_ROOT + ":Subtracting"), "ON")
-        self.assertIn("filter is OFF", tags.get_string(ctl.DARK_STATE_ROOT + ":FilterWarning"))
-        mock.handle(client.state, {"command": "set_runtime", "bad_pixel_filter": {"enabled": True}})
-        ctl.publish_dark_state(tags, client.request({"command": "get_state"}))
-        self.assertEqual(tags.get_string(ctl.DARK_STATE_ROOT + ":FilterWarning"), "")
+        self.assertEqual(tags.get_string(ctl.DARK_STATE_ROOT + ":FilterWarning"), "")  # the removed filter's warning
 
     def test_ops_status_mismatch_and_take_dark_result_reach_the_palette(self):
         client = SimulatingClient(always_float=True)
-        svc = service(client)
+        svc = service(client, FakeDarkHost(meta=OLD_FILTER_META))
         svc.take_dark()
         tags = FakeTags()
         ctl.initialize_defaults(tags)
@@ -197,7 +192,8 @@ class DarkDisplayTests(unittest.TestCase):
         status = svc.status()
         self.assertTrue(status["receivers"]["rx"]["dark_meta_known"])
         mailbox.publish_ops(status)
-        self.assertIn("filter ON, it is OFF now -> take a new dark", tags.get_string(ctl.OPS_STATE_ROOT + ":DarkMismatch"))
+        self.assertIn("old software bad-pixel filter (removed; the firmware now restores the JESD replaced samples) -> take a new dark",
+                      tags.get_string(ctl.OPS_STATE_ROOT + ":DarkMismatch"))
         name = tags.get_string(ctl.OPS_STATE_ROOT + ":DarkResultName")
         self.assertTrue(name.startswith("dark_"))
         self.assertIn("(no restart)", tags.get_string(ctl.OPS_STATE_ROOT + ":DarkLoadText"))

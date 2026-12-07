@@ -2,10 +2,9 @@
 """Capture set: take N bursts of each listed processing stage, switching what each stage needs, and write a manifest with the burst
 numbers per stage (replaces the manual rx_burst_inventory step). Stdlib only; talks to the receiver through call(request) -> reply dict.
 
-    spec "raw_filtered:3,dark_subtracted:3,dark_blr:3,corrected:3"
+    spec "raw:3,dark_subtracted:3,dark_blr:3,corrected:3"
 
-Per stage: dark subtraction / BLR are switched on if the stage needs them, the bad-pixel filter is switched on for raw_filtered, the burst writer
-is armed with capture_count=N and the set waits until all files are written. Needs a receiver in float mode (state.processor_state.
+Per stage: dark subtraction / BLR are switched on if the stage needs them, the burst writer is armed with capture_count=N and the set waits until all files are written. Needs a receiver in float mode (state.processor_state.
 runtime_switchable) when a stage needs a flag or a different file type; otherwise it refuses before taking anything.
 Burst numbers come from the receiver's monotonic counter (burst_writer.next_capture_number): one number per capture, shared by the receivers.
 """
@@ -16,7 +15,7 @@ import json
 import time
 from typing import Any, Callable
 
-STAGES = ("raw", "raw_filtered", "dark_subtracted", "dark_blr", "corrected", "thresholded")
+STAGES = ("raw", "dark_subtracted", "dark_blr", "corrected", "thresholded")
 NEEDS = {"dark_subtracted": {"subtract_dark_frame"}, "dark_blr": {"subtract_dark_frame", "apply_blr_correction"}}
 
 
@@ -25,7 +24,7 @@ class CaptureSetError(RuntimeError):
 
 
 def parse_spec(text: str) -> list[tuple[str, int]]:
-    """'raw_filtered:3, dark_blr:2' (commas or newlines) -> [('raw_filtered', 3), ('dark_blr', 2)]."""
+    """'raw:3, dark_blr:2' (commas or newlines) -> [('raw', 3), ('dark_blr', 2)]."""
     out: list[tuple[str, int]] = []
     for part in text.replace("\n", ",").split(","):
         part = part.strip()
@@ -64,15 +63,12 @@ def check_possible(state: dict, spec: list[tuple[str, int]]) -> list[str]:
     burst = state.get("burst_writer") or {}
     if not burst.get("capability_enabled", True):
         problems.append("the burst writer is not allocated (enable it in the Apply on restart tab and restart)")
-    bp = state.get("bad_pixel_filter") or {}
     proc = state.get("processor_state") or {}
     for stage, _ in spec:
-        if stage == "raw_filtered" and not bp.get("available"):
-            problems.append("raw_filtered needs the bad-pixel filter mask (not available in this receiver)")
         missing = [k for k in NEEDS.get(stage, ()) if not proc.get(k)]
         if missing and not switchable:
             problems.append(f"{stage} needs {', '.join(missing)} on, which cannot change without a restart (no float mode)")
-    int_stages = {"raw", "raw_filtered"}
+    int_stages = {"raw"}
     is_float_now = bool(burst.get("output_float32"))
     wants_float = any(s not in int_stages for s, _ in spec)
     wants_int = any(s in int_stages for s, _ in spec)
@@ -110,9 +106,6 @@ def run_capture_set(call: Callable[[dict], dict], spec: list[tuple[str, int]], f
         if any(not proc.get(key) for key in wanted):
             log(f"{stage}: switching on {', '.join(wanted)}")
             _set(call, processor=wanted)
-        if stage == "raw_filtered" and not (state.get("bad_pixel_filter") or {}).get("enabled"):
-            log("raw_filtered: switching the bad-pixel filter on")
-            _set(call, bad_pixel_filter={"enabled": True})
         burst = _state(call)["burst_writer"]
         before_number = int(burst.get("next_capture_number", 0))
         written_before = int(burst["stats"]["captures_written"])
@@ -143,8 +136,7 @@ def run_capture_set(call: Callable[[dict], dict], spec: list[tuple[str, int]], f
                  "started_s": started, "finished_s": clock(),
                  "files": [filepath_template.replace("{capture}", str(n)).replace("{stage}", stage).replace("{receiver}", str(r))
                            for n in numbers for r in range(receivers)],
-                 "processor": dict((_state(call).get("processor_state") or {})),
-                 "bad_pixel_filter": dict((_state(call).get("bad_pixel_filter") or {}))}
+                 "processor": dict((_state(call).get("processor_state") or {}))}
         if len(numbers) != count:
             entry["warning"] = f"expected {count} burst numbers, the counter advanced by {len(numbers)}"
         entries.append(entry)
@@ -164,7 +156,6 @@ def _summary(state: dict) -> dict:
     root = state.get("effective_config") or {}
     return {
         "processor_state": proc,
-        "bad_pixel_filter": {k: (state.get("bad_pixel_filter") or {}).get(k) for k in ("available", "enabled", "threshold", "radius")},
         "sensor_remap": state.get("sensor_remap"),
         "tile_ids": (root.get("stem_rx") or {}).get("expected_tile_ids"),
         "dark": {"path": proc.get("dark_path"), "loaded_unix": proc.get("dark_loaded_unix")},

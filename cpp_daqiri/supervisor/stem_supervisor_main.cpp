@@ -762,7 +762,7 @@ class PersistentSupervisor {
     write_yaml_atomic(child, destination);
   }
 
-  // Container start: put the operator's last working settings (tile list, processor flags incl. BLR/dark, bad-pixel filter,
+  // Container start: put the operator's last working settings (tile list, processor flags incl. BLR/dark,
   // stages, sensor map ...) on top of the base YAML, so a container restart no longer silently resets them. Skipped when
   // STEM_DAQIRI_FRESH=1 or the marker file <last good>.fresh exists (it is removed), or when the base YAML is NEWER than the
   // saved settings (someone edited the YAML on purpose). If these settings then fail to start, the base YAML is used instead.
@@ -789,7 +789,7 @@ class PersistentSupervisor {
       YAML::Node child = YAML::LoadFile(child_config_);
       std::string keys = getenv_or(
           "STEM_DAQIRI_PERSIST_KEYS",
-          "processor,bad_pixel_filter,burst_writer,thinned_stream,stem_rx,writer,num_receivers,sensor_remap,"
+          "processor,burst_writer,thinned_stream,stem_rx,writer,num_receivers,sensor_remap,"
           "receiver0,receiver1,receiver2,receiver3");
       std::istringstream list(keys);
       std::string key;

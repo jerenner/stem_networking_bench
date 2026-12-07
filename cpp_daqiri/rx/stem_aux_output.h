@@ -24,24 +24,14 @@ enum class ProcessingStage {
   kCorrected,
   kThresholded,
   kCounted,
-  // RAW int16 samples after the optional bad-pixel filter (processor stage
-  // before every other operation); only valid while the filter is enabled.
-  kRawFiltered,
 };
 
 ProcessingStage parse_processing_stage(const std::string& value);
 const char* processing_stage_name(ProcessingStage stage);
-// Integer (not float32) stage outputs: raw and raw_filtered.
+// Integer (not float32) stage output: raw.
 inline bool is_raw_integer_stage(ProcessingStage stage) {
-  return stage == ProcessingStage::kRaw || stage == ProcessingStage::kRawFiltered;
+  return stage == ProcessingStage::kRaw;
 }
-
-// One-line JSON describing the bad-pixel filter ({"enabled":false} when
-// unavailable). Written as the "bad_pixel_filter" attribute of every burst file
-// and into every thinned-stream metadata message, so analyses can tell whether
-// data were filtered. Process-wide, thread safe.
-void set_bad_pixel_filter_description(const std::string& json);
-std::string bad_pixel_filter_description();
 
 // One-line JSON describing the sensor remap applied in the tile gather
 // ({"name":"none",...} when off). Written as the "sensor_remap" attribute of
@@ -71,8 +61,8 @@ struct BurstWriterConfig {
   uint64_t capture_count = 1;
   bool rearm_after_write = true;
   bool strict_complete = true;
-  // Size the burst buffers for float32 and choose the file type PER CAPTURE from the stage (int16/raw type for raw and
-  // raw_filtered, float32 otherwise), so the stage can be switched between integer and float at runtime without a restart.
+  // Size the burst buffers for float32 and choose the file type PER CAPTURE from the stage (int16/raw type for raw,
+  // float32 otherwise), so the stage can be switched between integer and float at runtime without a restart.
   // Off = the old behaviour (type fixed at start by the start-up stage; a switch needs a restart).
   bool any_stage = false;
   // Persistent next free {capture} number (shared by all receivers; never decreases). Empty = scan the folder only.

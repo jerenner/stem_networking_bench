@@ -14,12 +14,12 @@ Protocol (REQ/REP JSON on --listen, default tcp://127.0.0.1:15600):
   {"command":"ops.apply_dark","name":"dark_<stamp>.h5"}  -> same, but first copies that archive dark to every other receiver host (md5-checked)
   {"command":"ops.sync_tiles"}                   -> receivers expect exactly the tiles unmasked on the boards (restarts receivers)
   {"command":"ops.bringup","mask":"0x03f00000"}  -> runs scripts/fpga/tlbbtc_full_bringup.py (ping check, resync, mask, FIFO restart) and streams its log
-  {"command":"ops.take_dark","note":N,"keep_raw":B} -> Take dark on the first receiver, like the Qt GUI: arm one raw(_filtered) burst
+  {"command":"ops.take_dark","note":N,"keep_raw":B} -> Take dark on the first receiver, like the Qt GUI: arm one raw burst
                                                     per receiver, wait until written, restore the burst settings, build + archive
                                                     the dark on the dark host (ssh); result (summary, mismatches) in "operation"
   {"command":"ops.load_dark","name":"dark_<stamp>.h5"} -> copy to every receiver host, then load it on every receiver: at runtime
                                                     (no restart) when the receiver allows it, else stage + restart (Qt GUI semantics)
-  {"command":"ops.capture_set","spec":"raw_filtered:3,corrected:3"} -> the Qt GUI's capture set on the first receiver (N bursts per
+  {"command":"ops.capture_set","spec":"raw:3,corrected:3"} -> the Qt GUI's capture set on the first receiver (N bursts per
                                                     stage, flags switched on where a stage needs them, scripts/capture_set.py);
                                                     manifest saved in dm_ext/capture_sets/ and in <burst folder>/capture_sets on
                                                     the dark host (best effort); burst numbers per stage in "operation" result
@@ -353,8 +353,7 @@ class OpsService:
         def body(op):
             stamp = time.strftime("%Y%m%d_%H%M%S")
             container_dir = o["container_dir"].rstrip("/")
-            bp = state.get("bad_pixel_filter") or {}
-            stage = "raw_filtered" if bp.get("enabled") else "raw"  # build from the same samples the live data go through
+            stage = "raw"
             burst = state["burst_writer"]
             proc = state.get("processor_state") or {}
             tiles = (state.get("effective_config", {}).get("stem_rx") or {}).get("expected_tile_ids")

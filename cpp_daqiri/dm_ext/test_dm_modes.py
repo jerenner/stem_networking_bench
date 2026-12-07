@@ -21,7 +21,7 @@ class MockClient(object):
 
     def __init__(self, always_float=False, running=True):
         self.state = mock.initial_state("tcp://127.0.0.1:15556", "tcp://127.0.0.1:15557")
-        mock.handle(self.state, {"command": "get_state"})  # creates processor_state / bad_pixel_filter sections
+        mock.handle(self.state, {"command": "get_state"})  # creates the processor_state section
         if always_float:
             self.state["processor_state"].update({"always_float": True, "runtime_switchable": True})
         mock.handle(self.state, {"command": "start_acquisition" if running else "stop_acquisition"})
@@ -77,8 +77,8 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(modes.acquisition_modes.matching_mode(client.state), "raw_bursts")
         self.assertIn("Switched", self.st("Message"))
         modes.publish_mode_state(self.tags, client.state)
-        self.assertEqual(self.st("Current"), "Raw bursts (filtered)")
-        self.assertTrue(self.st("Badge0").startswith("bursts raw_filtered"))
+        self.assertEqual(self.st("Current"), "Raw bursts")
+        self.assertTrue(self.st("Badge0").startswith("bursts raw"))
 
     def test_restart_path_without_float_mode(self):
         client, ctrl = self.controller(always_float=False)
@@ -101,7 +101,7 @@ class ModeTests(unittest.TestCase):
     def test_state_change_after_preview_sends_nothing(self):
         client, ctrl = self.controller(always_float=True)
         ctrl.preview(1, index_of("raw_bursts"))
-        mock.handle(client.state, {"command": "set_runtime", "bad_pixel_filter": {"enabled": True}})  # someone else changed it
+        mock.handle(client.state, {"command": "set_runtime", "burst_writer": {"processing_stage": "raw"}})  # someone else changed it
         result = ctrl.apply(index_of("raw_bursts"))
         self.assertFalse(result["ok"])
         self.assertIn("changed", result["error"])
@@ -141,7 +141,7 @@ class ModeTests(unittest.TestCase):
             response = bridge.tick(now=1.0)
             self.assertTrue(response.get("ok"), response)
         bridge.tick(now=10.0)  # state poll after the switch
-        self.assertEqual(self.st("Current"), "Raw bursts (filtered)")
+        self.assertEqual(self.st("Current"), "Raw bursts")
 
     def test_bridge_without_modes_answers_the_palette(self):
         mailbox = ctl.PersistentTagMailbox(self.tags)
@@ -152,10 +152,10 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(self.tags.get_long(modes.MODE_STATE_ROOT + ":PlanSequence"), 5)
         self.assertFalse(self.tags.get_bool(modes.MODE_STATE_ROOT + ":PlanOK", True))
 
-    def test_raw_filtered_is_a_palette_stage(self):
-        self.assertIn("raw_filtered", ctl.STAGES)
+    def test_palette_stages_match_the_receiver(self):
+        self.assertNotIn("raw_filtered", ctl.STAGES)  # stage of the removed bad-pixel filter
         source = open(os.path.join(HERE, "stem_dm_controls.s")).read()
-        self.assertIn('DLGAddChoiceItemEntry("raw_filtered")', source)
+        self.assertNotIn("raw_filtered", source)
         self.assertIn('DLGAddTab("Mode")', source)
         for command in ("mode_preview", "mode_apply"):
             self.assertIn('QueueCommand("{}")'.format(command), source)

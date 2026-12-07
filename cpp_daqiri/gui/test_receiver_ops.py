@@ -186,8 +186,7 @@ class RestartStageProblemsTest(unittest.TestCase):
     def test_valid_combinations(self):
         for kw in (dict(burst="dark_blr", thin="dark_blr", dark=True, blr=True, noop=False),
                    dict(burst="dark_subtracted", thin="thresholded", dark=True),
-                   dict(burst="corrected", thin="raw", blr=True, dark=True),
-                   dict(burst="raw", thin="raw_filtered")):
+                   dict(burst="corrected", thin="raw", blr=True, dark=True)):
             self.assertEqual(ro.restart_stage_problems(self.payload(**kw)), [], kw)
 
     def test_dark_subtracted_and_float_path(self):
@@ -195,9 +194,11 @@ class RestartStageProblemsTest(unittest.TestCase):
         self.assertEqual(len(ro.restart_stage_problems(self.payload(thin="corrected", noop=True))), 1)
         self.assertEqual(ro.restart_stage_problems(self.payload(thin="corrected", noop=False)), [])
 
-    def test_disabled_outputs_and_filter_mask(self):
+    def test_disabled_outputs_and_unknown_stages(self):
         self.assertEqual(ro.restart_stage_problems(self.payload(burst="dark_blr", burst_on=False, thin="raw")), [])
-        self.assertEqual(len(ro.restart_stage_problems(self.payload(burst="raw_filtered"), bad_pixel_available=False)), 1)
+        p = ro.restart_stage_problems(self.payload(burst="raw_filtered"))  # stage of the removed bad-pixel filter
+        self.assertEqual(len(p), 1)
+        self.assertIn("not a receiver stage", p[0])
 
 
     def test_sensor_map_must_exist_in_the_receiver_file(self):
@@ -241,28 +242,32 @@ class FlagsNeededTest(unittest.TestCase):
         self.assertEqual(ro.flags_needed_for_stage_error(err), {"subtract_dark_frame": True})
 
     def test_other_errors_are_not_offered_a_flag_switch(self):
-        self.assertIsNone(ro.flags_needed_for_stage_error("cannot disable the bad-pixel filter while a stage uses raw_filtered"))
+        self.assertIsNone(ro.flags_needed_for_stage_error("processing stage must be raw, dark_subtracted, dark_blr, corrected, thresholded, or counted"))
         self.assertIsNone(ro.flags_needed_for_stage_error(""))
 
 
 class DarkMismatchTest(unittest.TestCase):
-    META = {"bad_pixel_filter": {"enabled": True, "threshold": 0}, "sensor_remap": {"name": "none"},
+    META = {"sensor_remap": {"name": "none"},
             "context": {"tile_ids": list(range(30))}}
 
     @staticmethod
-    def state(filt=True, thr=0, remap="none", tiles=30):
-        return {"bad_pixel_filter": {"available": True, "enabled": filt, "threshold": thr},
-                "sensor_remap": {"name": remap}, "effective_config": {"stem_rx": {"expected_tile_ids": list(range(tiles))}}}
+    def state(remap="none", tiles=30):
+        return {"sensor_remap": {"name": remap}, "effective_config": {"stem_rx": {"expected_tile_ids": list(range(tiles))}}}
 
     def test_matching_state_is_silent(self):
         self.assertEqual(ro.dark_mismatches(self.META, self.state()), [])
 
     def test_no_metadata_no_comparison(self):
-        self.assertEqual(ro.dark_mismatches(None, self.state(filt=False)), [])
+        self.assertEqual(ro.dark_mismatches(None, self.state()), [])
+
+    def test_dark_from_the_old_software_filter_must_be_retaken(self):
+        meta = dict(self.META, bad_pixel_filter={"enabled": True, "threshold": 0})   # dark_meta of a dark made before 2026-12
+        text = ro.dark_mismatches(meta, self.state())
+        self.assertEqual(len(text), 1)
+        self.assertIn("old software bad-pixel filter", text[0])
+        self.assertEqual(ro.dark_mismatches(dict(self.META, bad_pixel_filter={"enabled": False}), self.state()), [])
 
     def test_each_difference_is_reported(self):
-        self.assertIn("filter ON", ro.dark_mismatches(self.META, self.state(filt=False))[0])
-        self.assertIn("threshold", ro.dark_mismatches(self.META, self.state(thr=64))[0])
         self.assertIn("sensor map", ro.dark_mismatches(self.META, self.state(remap="10c-site1-H5"))[0])
         self.assertIn("with 30 tiles, the receiver expects 60", ro.dark_mismatches(self.META, self.state(tiles=60))[0])
 
