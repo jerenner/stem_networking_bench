@@ -10,9 +10,9 @@ GPU, optionally processes them, and writes to HDF5 for verification.
 
 There are two implementations of the same wire-format pipeline:
 
-- `cpp/`: the original NVIDIA Holoscan SDK implementation. It is the reference
-  for operator semantics, Advanced Network/DPDK RX, PyTorch processing, HDF5
-  writing, and Holoscan HDF5 replay.
+- `cpp/`: the original NVIDIA Holoscan SDK implementation. It is no longer
+  used and is kept for history: it covers operator semantics, Advanced
+  Network/DPDK RX, PyTorch processing, HDF5 writing, and Holoscan HDF5 replay.
 - `cpp_daqiri/`: the active daqiri implementation using
   `third_party/daqiri`. It contains the paced TX binary, daqiri RX binary, IGX
   loopback/FPGA configs, two-Spark configs, HDF5 replay/writer support, live
@@ -21,8 +21,9 @@ There are two implementations of the same wire-format pipeline:
 The shared contract is the STEM wire format in
 `cpp_daqiri/common/stem_packet.h`, mirrored from `cpp/stem_receiver_op.h`.
 The daqiri TX emits bytes that the Holoscan RX can assemble, and the daqiri RX
-assembles the same wire format. Keep frame-assembly constants synchronized
-between both implementations.
+assembles the same wire format. `cpp_daqiri/` may now diverge from `cpp/`:
+changes to DAQIRI processing do not need to be mirrored in the Holoscan code
+(for example, the BLR window skips the pattern and meta rows only in DAQIRI).
 
 ## STEM Frame Geometry
 
@@ -232,8 +233,6 @@ NumPy reference bit for bit; keep those flags.
 
 - Do not revert unrelated user changes in this shared workspace.
 - Prefer existing repo patterns and helper scripts over adding new wrappers.
-- Keep `cpp/kernels.cu` and `cpp_daqiri/common/stem_kernels.{cu,h}` frame
-  assembly math synchronized.
 - `.gitignore` keeps parsed sweep outputs such as
   `cpp_daqiri/benchmarks/results.md` but discards raw per-run logs such as
   `sweep_*/` and `logs_*`; do not commit raw logs.
