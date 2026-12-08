@@ -231,7 +231,8 @@ __global__ void stem_gather_tile_packets_by_placement_kernel(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload,
-    FrameRowFlips row_flips) {
+    FrameRowFlips row_flips, const uint16_t* remap_col = nullptr,
+    const uint8_t* remap_vflip = nullptr) {
   const uint32_t pkt_idx = blockIdx.x;
   if (pkt_idx >= num_pkts) { return; }
 
@@ -277,10 +278,22 @@ __global__ void stem_gather_tile_packets_by_placement_kernel(
     if constexpr (OrientRows) {
       destination_row = orient_detector_row(destination_row, row_flips);
     }
+    // Optional sensor remap (first operation after the tile gather, as if the
+    // FPGA did it): native column -> sensor column through a lookup table, and
+    // a full vertical flip (row -> 1023 - row) of the columns flagged in
+    // remap_vflip (indexed by the DESTINATION column). Same order as the GUI's
+    // apply_column_map: column permutation, then V flips.
+    uint32_t destination_col = col_start + local_col;
+    if (remap_col != nullptr) {
+      destination_col = remap_col[destination_col];
+      if (remap_vflip[destination_col] != 0) {
+        destination_row = frame_height - 1 - destination_row;
+      }
+    }
     const uint64_t dst_idx = frame_offset +
                              static_cast<uint64_t>(destination_row) *
                                  static_cast<uint64_t>(frame_width) +
-                             static_cast<uint64_t>(col_start + local_col);
+                             static_cast<uint64_t>(destination_col);
     if constexpr (DecodeSigned12) {
       reinterpret_cast<int16_t*>(dst_base)[dst_idx] =
           decode_twos_complement_12(payload[src_sample_idx]);
@@ -296,19 +309,22 @@ void launch_stem_gather_tile_packets(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
-    FrameRowFlips row_flips) {
-  if (row_flips.enabled()) {
+    FrameRowFlips row_flips, const uint16_t* remap_col,
+    const uint8_t* remap_vflip) {
+  if (row_flips.enabled() || remap_col != nullptr) {
     stem_gather_tile_packets_by_placement_kernel<DecodeSigned12, true>
         <<<num_pkts, 256, 0, stream>>>(
             src_ptrs, placements, dst_base, available_payload_len, header_len,
             num_pkts, frames, frame_height, frame_width,
-            duplicate_prefix_to_simulate_tile_payload, row_flips);
+            duplicate_prefix_to_simulate_tile_payload, row_flips, remap_col,
+            remap_vflip);
   } else {
     stem_gather_tile_packets_by_placement_kernel<DecodeSigned12, false>
         <<<num_pkts, 256, 0, stream>>>(
             src_ptrs, placements, dst_base, available_payload_len, header_len,
             num_pkts, frames, frame_height, frame_width,
-            duplicate_prefix_to_simulate_tile_payload, row_flips);
+            duplicate_prefix_to_simulate_tile_payload, row_flips, remap_col,
+            remap_vflip);
   }
 }
 
@@ -317,8 +333,15 @@ void stem_gather_tile_packets_by_placement(
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
-    SampleEncoding sample_encoding, FrameRowFlips row_flips) {
+    SampleEncoding sample_encoding, FrameRowFlips row_flips,
+    const uint16_t* remap_col, const uint8_t* remap_vflip) {
   if (num_pkts == 0) { return; }
+  if (remap_col != nullptr &&
+      (remap_vflip == nullptr || frame_height != FRAME_HEIGHT ||
+       frame_width != FRAME_WIDTH)) {
+    throw std::runtime_error(
+        "sensor remap requires remap tables and 1024x3840 frames");
+  }
   if (row_flips.enabled() && frame_height != FRAME_HEIGHT) {
     throw std::runtime_error("detector row flips require 1024-row frames");
   }
@@ -330,12 +353,14 @@ void stem_gather_tile_packets_by_placement(
     launch_stem_gather_tile_packets<true>(
         src_ptrs, placements, dst_base, available_payload_len, header_len,
         num_pkts, frames, frame_height, frame_width,
-        duplicate_prefix_to_simulate_tile_payload, stream, row_flips);
+        duplicate_prefix_to_simulate_tile_payload, stream, row_flips, remap_col,
+        remap_vflip);
   } else {
     launch_stem_gather_tile_packets<false>(
         src_ptrs, placements, dst_base, available_payload_len, header_len,
         num_pkts, frames, frame_height, frame_width,
-        duplicate_prefix_to_simulate_tile_payload, stream, row_flips);
+        duplicate_prefix_to_simulate_tile_payload, stream, row_flips, remap_col,
+        remap_vflip);
   }
   check_cuda_launch("stem_gather_tile_packets_by_placement_kernel");
 }
@@ -347,7 +372,7 @@ template <typename InputT>
 __global__ void stem_compute_blr_baseline_kernel(
     const InputT* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, uint32_t zlp_bins,
     uint32_t bins_per_half, bool subtract_dark) {
   const uint64_t baseline_values =
@@ -368,7 +393,11 @@ __global__ void stem_compute_blr_baseline_kernel(
     const uint32_t group_start =
         is_zlp ? bin * zlp_group_columns
                : zlp_width + (bin - zlp_bins) * core_group_columns;
-    const uint32_t row_start = half == 0 ? 0 : height - blr_rows;
+    // The detector sends pattern row, meta row, then the 30 BLR rows at the detector EDGE of each half (top half: rows
+    // 0 / 1 / 2..31; bottom half in layout v2: rows 1023 / 1022 / 992..1021). The pattern and meta rows must NOT enter the
+    // baseline (they never cancel against the dark): skip blr_edge_skip rows at the edge, then average blr_rows rows.
+    const uint32_t row_start =
+        half == 0 ? blr_edge_skip : height - blr_edge_skip - blr_rows;
 
     float sum = 0.0f;
     for (uint32_t row_offset = 0; row_offset < blr_rows; ++row_offset) {
@@ -391,7 +420,7 @@ template <typename InputT>
 void launch_stem_compute_blr_baseline(
     const InputT* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   if (frames == 0 || height == 0 || width == 0 || blr_rows == 0) { return; }
 
@@ -406,40 +435,43 @@ void launch_stem_compute_blr_baseline(
       required_blocks > 65535ULL ? 65535ULL : required_blocks);
 
   stem_compute_blr_baseline_kernel<InputT><<<blocks, threads, 0, stream>>>(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, zlp_bins, bins_per_half,
-      subtract_dark);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      zlp_bins, bins_per_half, subtract_dark);
   check_cuda_launch("stem_compute_blr_baseline_kernel");
 }
 
 void stem_compute_blr_baseline(
     const uint16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 void stem_compute_blr_baseline(
     const int16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 void stem_compute_blr_baseline(
     const float* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream) {
   launch_stem_compute_blr_baseline(
-      input, dark_frame, baseline, frames, height, width, blr_rows, zlp_width,
-      zlp_group_columns, core_group_columns, subtract_dark, stream);
+      input, dark_frame, baseline, frames, height, width, blr_rows,
+      blr_edge_skip, zlp_width, zlp_group_columns, core_group_columns,
+      subtract_dark, stream);
 }
 
 template <typename InputT>
@@ -759,7 +791,7 @@ __global__ void stem_extract_representative_and_sum_kernel(
     float* sum_output, uint32_t frames, uint32_t frame_pixels, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold) {
+    float core_threshold, double* accumulator, float* cumulative) {
   const uint32_t stride = blockDim.x * gridDim.x;
   for (uint32_t pixel_idx = blockIdx.x * blockDim.x + threadIdx.x;
        pixel_idx < frame_pixels; pixel_idx += stride) {
@@ -782,6 +814,15 @@ __global__ void stem_extract_representative_and_sum_kernel(
       representative[pixel_idx] = representative_value;
     }
     if (sum_output != nullptr) { sum_output[pixel_idx] = sum; }
+    if (accumulator != nullptr) {
+      // Each thread owns its pixel and one stream launches this kernel per
+      // receiver, so the read-modify-write is race free.
+      const double total = accumulator[pixel_idx] + static_cast<double>(sum);
+      accumulator[pixel_idx] = total;
+      if (cumulative != nullptr) {
+        cumulative[pixel_idx] = static_cast<float>(total);
+      }
+    }
   }
 }
 
@@ -791,7 +832,8 @@ void launch_stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   const uint64_t frame_pixels = static_cast<uint64_t>(height) * width;
   if (frames == 0 || frame_pixels == 0) { return; }
   const uint32_t threads = 256;
@@ -806,7 +848,7 @@ void launch_stem_extract_representative_and_sum(
           input, dark_frame, representative, sum, frames,
           static_cast<uint32_t>(frame_pixels), width, selected_frame,
           subtract_dark, apply_threshold, zlp_width, zlp_threshold,
-          core_threshold);
+          core_threshold, accumulator, cumulative);
   check_cuda_launch("stem_extract_representative_and_sum_kernel");
 }
 
@@ -815,11 +857,12 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -827,11 +870,12 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
 
 void stem_extract_representative_and_sum(
@@ -839,11 +883,13 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream) {
+    float core_threshold, cudaStream_t stream, double* accumulator,
+    float* cumulative) {
   launch_stem_extract_representative_and_sum(
       input, dark_frame, representative, sum, frames, height, width,
       representative_frame_index, subtract_dark, apply_threshold, zlp_width,
-      zlp_threshold, core_threshold, stream);
+      zlp_threshold, core_threshold, stream, accumulator, cumulative);
 }
+
 
 }  // namespace stem

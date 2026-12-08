@@ -43,6 +43,8 @@ processor:
   valid_pixel_mask_dataset: "/valid_pixel_mask"
   apply_blr_correction: false
   blr_rows: 30
+  # synthetic frames carry no pattern/meta rows
+  blr_edge_skip_rows: 0
   blr_zlp_width: 768
   blr_zlp_group_columns: 4
   blr_core_group_columns: 16

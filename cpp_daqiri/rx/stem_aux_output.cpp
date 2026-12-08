@@ -3,6 +3,7 @@
  * All rights reserved. SPDX-License-Identifier: Apache-2.0
  */
 #include "stem_aux_output.h"
+#include "stem_capture_counter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -130,8 +131,8 @@ ProcessingStage parse_processing_stage(const std::string& value) {
   }
   if (normalized == "counted") { return ProcessingStage::kCounted; }
   throw std::runtime_error(
-      "processing stage must be raw, dark_subtracted, dark_blr, corrected, "
-      "thresholded, or counted");
+      "processing stage must be raw, dark_subtracted, dark_blr, "
+      "corrected, thresholded, or counted");
 }
 
 const char* processing_stage_name(ProcessingStage stage) {
@@ -144,6 +145,36 @@ const char* processing_stage_name(ProcessingStage stage) {
     case ProcessingStage::kCounted: return "counted";
   }
   return "unknown";
+}
+
+namespace {
+std::mutex g_sensor_remap_description_mutex;
+std::string g_sensor_remap_description = "{\"name\":\"none\",\"enabled\":false}";
+}  // namespace
+
+void set_sensor_remap_description(const std::string& json) {
+  std::lock_guard<std::mutex> lock(g_sensor_remap_description_mutex);
+  g_sensor_remap_description = json;
+}
+
+std::string sensor_remap_description() {
+  std::lock_guard<std::mutex> lock(g_sensor_remap_description_mutex);
+  return g_sensor_remap_description;
+}
+
+namespace {
+std::mutex g_processing_state_mutex;
+std::string g_processing_state = "{}";
+}  // namespace
+
+void set_processing_state_description(const std::string& json) {
+  std::lock_guard<std::mutex> lock(g_processing_state_mutex);
+  g_processing_state = json;
+}
+
+std::string processing_state_description() {
+  std::lock_guard<std::mutex> lock(g_processing_state_mutex);
+  return g_processing_state;
 }
 
 // ---------------------------------------------------------------------------
@@ -172,7 +203,6 @@ struct BurstWriter::Impl {
     bool done = false;
     bool abort_requested = false;
     uint64_t session_captures_started = 0;
-    uint64_t next_capture_index = 0;
     uint64_t next_expected_batch = 0;
     size_t next_buffer = 0;
     std::vector<Buffer*> active_buffers;
@@ -195,7 +225,7 @@ struct BurstWriter::Impl {
         frames_per_bucket(bucket_frames),
         receiver_count(receivers),
         raw_input_type(raw_type),
-        output_type(config.stage == ProcessingStage::kRaw
+        output_type(is_raw_integer_stage(config.stage)
                         ? raw_type : SampleType::kFloat32) {
     // An unallocated burst writer cannot meaningfully be armed. Keeping this
     // false also prevents control clients from presenting a disabled capability
@@ -210,6 +240,8 @@ struct BurstWriter::Impl {
     runtime.strict_complete = config.strict_complete;
     runtime.threshold = config.threshold;
     if (!config.enabled) { return; }
+    counter = std::make_unique<CaptureCounter>(config.capture_counter_file);
+    start_session_numbering();
 #ifndef STEM_DAQIRI_HAVE_HDF5
     throw std::runtime_error(
         "burst_writer.enabled=true requires HDF5 support in stem_daqiri_rx");
@@ -234,8 +266,12 @@ struct BurstWriter::Impl {
     }
     const uint64_t elements = static_cast<uint64_t>(frames_per_bucket) *
                               height * width;
+    // any_stage: buffers big enough for float32 whatever the start-up stage is.
     const size_t bytes = static_cast<size_t>(elements) *
-                         sample_type_bytes(output_type);
+                         (config.any_stage
+                              ? std::max(sample_type_bytes(output_type),
+                                         sample_type_bytes(SampleType::kFloat32))
+                              : sample_type_bytes(output_type));
     buffers.resize(receiver_count);
     states.resize(receiver_count);
     for (auto& receiver_buffers : buffers) {
@@ -381,7 +417,8 @@ struct BurstWriter::Impl {
 
     Job job;
     job.receiver_id = buffer->metadata.receiver_id;
-    job.capture_index = state.next_capture_index++;
+    job.capture_index = session_base + state.session_captures_started;
+    if (counter) { counter->commit(job.capture_index); }
     job.runtime = runtime;
     job.buffers = state.active_buffers;
     state.session_captures_started++;
@@ -409,13 +446,18 @@ struct BurstWriter::Impl {
 
 #ifdef STEM_DAQIRI_HAVE_HDF5
   void write_job(const Job& job) {
-    const std::string path = output_path(job);
+    const std::string wanted_path = output_path(job);
+    const std::string path = CaptureCounter::unique_path(wanted_path);
+    if (path != wanted_path) {
+      std::fprintf(stderr, "BurstWriter: %s already exists, writing %s instead (never overwriting)\n",
+                   wanted_path.c_str(), path.c_str());
+    }
     const std::filesystem::path filesystem_path(path);
     if (filesystem_path.has_parent_path()) {
       std::filesystem::create_directories(filesystem_path.parent_path());
     }
 
-    H5::H5File file(path, H5F_ACC_TRUNC);
+    H5::H5File file(path, H5F_ACC_EXCL);
     uint64_t total_frames = 0;
     for (const Buffer* buffer : job.buffers) {
       total_frames += buffer->metadata.frames;
@@ -456,6 +498,8 @@ struct BurstWriter::Impl {
     write_u32_attribute(dataset, "frames_per_bucket", frames_per_bucket);
     write_string_attribute(dataset, "processing_stage",
                            processing_stage_name(job.runtime.stage));
+    write_string_attribute(dataset, "sensor_remap", sensor_remap_description());
+    write_string_attribute(dataset, "processing_state", processing_state_description());
     write_string_attribute(dataset, "interface_name", first.interface_name);
     write_string_attribute(dataset, "assembly_mode",
                            first.assembly_mode());
@@ -580,6 +624,16 @@ struct BurstWriter::Impl {
                              [](const ReceiverState& receiver) {
                                return receiver.capturing || receiver.writing;
                              });
+    if (counter) {
+      // Folder scan (idle only, at most every 2 s: get_state is polled) keeps the reported number honest.
+      const auto now = std::chrono::steady_clock::now();
+      if (!state.busy && now - last_number_scan > std::chrono::seconds(2)) {
+        last_number_scan = now;
+        state.next_capture_number = counter->session_base(runtime.filepath_template);
+      } else {
+        state.next_capture_number = counter->next();
+      }
+    }
     return state;
   }
 
@@ -597,12 +651,12 @@ struct BurstWriter::Impl {
           "buckets_per_capture exceeds the startup allocation; restart with "
           "a larger burst_writer.buckets_per_capture");
     }
-    const SampleType requested_type = value.stage == ProcessingStage::kRaw
+    const SampleType requested_type = is_raw_integer_stage(value.stage)
         ? raw_input_type : SampleType::kFloat32;
-    if (requested_type != output_type) {
+    if (requested_type != output_type && !config.any_stage) {
       throw std::runtime_error(
           "changing between raw integer and processed float32 burst output "
-          "requires restart");
+          "requires restart (or burst_writer.any_stage=true)");
     }
     if (value.filepath_template.empty()) {
       throw std::runtime_error("burst filepath_template cannot be empty");
@@ -625,13 +679,15 @@ struct BurstWriter::Impl {
           "burst configuration can only change while capture is idle");
     }
     runtime = value;
+    output_type = requested_type;  // idle (checked above): no job or capture uses the previous type any more
     for (auto& state : states) {
       state.session_captures_started = 0;
       state.done = false;
     }
+    start_session_numbering();
   }
 
-  void arm_runtime() {
+  void arm_runtime(uint64_t capture_index_base = 0) {
     if (!config.enabled) {
       throw std::runtime_error(
           "burst capability was not allocated; enable it and restart");
@@ -653,6 +709,8 @@ struct BurstWriter::Impl {
         state.done = false;
       }
     }
+    start_session_numbering();
+    if (capture_index_base > session_base) { session_base = capture_index_base; }   // coordinator floor, never lowers
   }
 
   void disarm_runtime(bool abort_capture) {
@@ -688,6 +746,14 @@ struct BurstWriter::Impl {
   std::thread worker;
   BurstWriterStats stats;
   BurstRuntimeConfig runtime;
+  // Burst numbering: one monotonic, persisted sequence shared by all receivers of this process.
+  std::unique_ptr<CaptureCounter> counter;
+  uint64_t session_base = 0;
+  mutable std::chrono::steady_clock::time_point last_number_scan{};
+
+  void start_session_numbering() {   // call with mu held (or from the constructor)
+    if (counter) { session_base = counter->session_base(runtime.filepath_template); }
+  }
 };
 
 BurstWriter::BurstWriter(const BurstWriterConfig& config, uint32_t height,
@@ -712,7 +778,9 @@ void BurstWriter::configure(const BurstRuntimeConfig& config) {
   impl_->configure_runtime(config);
 }
 
-void BurstWriter::arm() { impl_->arm_runtime(); }
+void BurstWriter::arm(uint64_t capture_index_base) {
+  impl_->arm_runtime(capture_index_base);
+}
 
 void BurstWriter::disarm(bool abort_capture) {
   impl_->disarm_runtime(abort_capture);
@@ -763,15 +831,24 @@ struct ThinnedStreamPublisher::Impl {
     float* sum_device = nullptr;
     float* representative_host = nullptr;
     float* sum_host = nullptr;
+    float* cumulative_device = nullptr;
+    float* cumulative_host = nullptr;
     cudaEvent_t ready = nullptr;
     SlotState state = SlotState::kFree;
     BatchMetadata metadata;
     ThinnedRuntimeConfig runtime;
+    bool accumulation_valid = false;  // product carries a cumulative part
+    uint64_t accumulation_epoch = 0;
+    uint64_t accumulated_buckets = 0;
+    uint64_t accumulated_frames = 0;
+    double accumulated_effective_frames = 0.0;
 
     ~Slot() {
       if (ready) { cudaEventDestroy(ready); }
       if (representative_host) { cudaFreeHost(representative_host); }
       if (sum_host) { cudaFreeHost(sum_host); }
+      if (cumulative_host) { cudaFreeHost(cumulative_host); }
+      if (cumulative_device) { cudaFree(cumulative_device); }
       if (representative_device) { cudaFree(representative_device); }
       if (sum_device) { cudaFree(sum_device); }
     }
@@ -793,6 +870,7 @@ struct ThinnedStreamPublisher::Impl {
     runtime.include_representative_frame =
         config.include_representative_frame;
     runtime.include_bucket_sum = config.include_bucket_sum;
+    runtime.include_cumulative = config.include_cumulative;
     runtime.threshold = config.threshold;
     if (!config.enabled) { return; }
 #ifndef STEM_DAQIRI_HAVE_ZMQ
@@ -805,10 +883,11 @@ struct ThinnedStreamPublisher::Impl {
           "thinned_stream.stage=counted is reserved for the future "
           "STEMPy-style event counter and is not implemented");
     }
-    if (!config.include_representative_frame && !config.include_bucket_sum) {
+    if (!config.include_representative_frame && !config.include_bucket_sum &&
+        !config.include_cumulative) {
       throw std::runtime_error(
           "thinned_stream must include a representative frame, bucket sum, "
-          "or both");
+          "or cumulative frame");
     }
     if (config.queue_depth == 0) {
       throw std::runtime_error("thinned_stream.queue_depth must be > 0");
@@ -819,6 +898,17 @@ struct ThinnedStreamPublisher::Impl {
     }
     const size_t frame_bytes = static_cast<size_t>(height) * width *
                                sizeof(float);
+    // One float64 accumulator per receiver (height*width*8 bytes, ~31 MB).
+    const size_t accumulator_bytes = static_cast<size_t>(height) * width *
+                                     sizeof(double);
+    accumulators.assign(receiver_count, nullptr);
+    accumulator_states.assign(receiver_count, AccumulatorState{});
+    for (uint32_t index = 0; index < receiver_count; ++index) {
+      check_cuda(cudaMalloc(&accumulators[index], accumulator_bytes),
+                 "cudaMalloc thinned float64 accumulator");
+      check_cuda(cudaMemset(accumulators[index], 0, accumulator_bytes),
+                 "cudaMemset thinned float64 accumulator");
+    }
     const uint32_t slot_count = std::max<uint32_t>(2, config.queue_depth + 1);
     slots.reserve(slot_count);
     for (uint32_t index = 0; index < slot_count; ++index) {
@@ -831,6 +921,10 @@ struct ThinnedStreamPublisher::Impl {
                  "cudaMalloc thinned sum device buffer");
       check_cuda(cudaMallocHost(&slot->sum_host, frame_bytes),
                  "cudaMallocHost thinned sum host buffer");
+      check_cuda(cudaMalloc(&slot->cumulative_device, frame_bytes),
+                 "cudaMalloc thinned cumulative device buffer");
+      check_cuda(cudaMallocHost(&slot->cumulative_host, frame_bytes),
+                 "cudaMallocHost thinned cumulative host buffer");
       check_cuda(cudaEventCreateWithFlags(&slot->ready,
                                           cudaEventDisableTiming),
                  "cudaEventCreate thinned slot");
@@ -857,6 +951,9 @@ struct ThinnedStreamPublisher::Impl {
     }
     cv.notify_all();
     if (worker.joinable()) { worker.join(); }
+    for (double* accumulator : accumulators) {
+      if (accumulator) { cudaFree(accumulator); }
+    }
   }
 
   void advance_schedule(std::chrono::steady_clock::time_point now) {
@@ -896,11 +993,74 @@ struct ThinnedStreamPublisher::Impl {
     slot->state = SlotState::kFilling;
     slot->metadata = metadata;
     slot->runtime = runtime;
+    slot->accumulation_valid = false;
     return ThinnedStreamPublisher::Reservation{
         slot, slot->representative_device, slot->sum_device,
         slot->runtime.stage, slot->runtime.representative_frame_index,
         slot->runtime.include_representative_frame,
-        slot->runtime.include_bucket_sum, slot->runtime.threshold};
+        slot->runtime.include_bucket_sum, slot->cumulative_device,
+        slot->runtime.include_cumulative, slot->runtime.threshold};
+  }
+
+  struct AccumulatorState {
+    uint64_t epoch = 0;  // 0 = never used; accumulation epochs start at 1
+    uint64_t buckets = 0;
+    uint64_t frames = 0;
+    double effective_frames = 0.0;
+  };
+
+  ThinnedStreamPublisher::AccumulationPlan begin_accumulation(
+      const BatchMetadata& metadata,
+      const std::optional<ThinnedStreamPublisher::Reservation>& reservation,
+      cudaStream_t stream) {
+    ThinnedStreamPublisher::AccumulationPlan plan;
+    if (!config.enabled) { return plan; }
+    if (metadata.receiver_id >= receiver_count) {
+      throw std::runtime_error("thinned metadata receiver_id is out of range");
+    }
+    Slot* slot = reservation ? static_cast<Slot*>(reservation->token) : nullptr;
+    ThinnedRuntimeConfig current;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      // A reserved product carries its own runtime copy; use it so the
+      // accumulated stage always equals the published stage.
+      current = slot ? slot->runtime : runtime;
+    }
+    if (!current.include_cumulative) { return plan; }
+    const uint64_t epoch = accumulation_epoch_.load();
+    AccumulatorState& state = accumulator_states[metadata.receiver_id];
+    double* accumulator = accumulators[metadata.receiver_id];
+    if (state.epoch != epoch) {
+      check_cuda(cudaMemsetAsync(accumulator, 0,
+                                 static_cast<size_t>(height) * width *
+                                     sizeof(double),
+                                 stream),
+                 "cudaMemsetAsync thinned accumulator restart");
+      state = AccumulatorState{};
+      state.epoch = epoch;
+    }
+    state.buckets++;
+    state.frames += metadata.frames;
+    // Missing packets leave zero-filled tiles; weight the frame count by the
+    // received fraction so the displayed normalization is not silently high.
+    const double fraction =
+        metadata.expected_packets > 0
+            ? std::min(1.0, static_cast<double>(metadata.received_packets) /
+                                static_cast<double>(metadata.expected_packets))
+            : 1.0;
+    state.effective_frames += fraction * metadata.frames;
+    if (slot) {
+      slot->accumulation_valid = true;
+      slot->accumulation_epoch = state.epoch;
+      slot->accumulated_buckets = state.buckets;
+      slot->accumulated_frames = state.frames;
+      slot->accumulated_effective_frames = state.effective_frames;
+    }
+    plan.active = true;
+    plan.stage = current.stage;
+    plan.threshold = current.threshold;
+    plan.accumulator = accumulator;
+    return plan;
   }
 
   void submit(Slot* slot, cudaStream_t stream) {
@@ -916,6 +1076,11 @@ struct ThinnedStreamPublisher::Impl {
       check_cuda(cudaMemcpyAsync(slot->sum_host, slot->sum_device, frame_bytes,
                                  cudaMemcpyDeviceToHost, stream),
                  "cudaMemcpyAsync thinned sum");
+    }
+    if (slot->runtime.include_cumulative && slot->accumulation_valid) {
+      check_cuda(cudaMemcpyAsync(slot->cumulative_host, slot->cumulative_device,
+                                 frame_bytes, cudaMemcpyDeviceToHost, stream),
+                 "cudaMemcpyAsync thinned cumulative");
     }
     check_cuda(cudaEventRecord(slot->ready, stream),
                "cudaEventRecord thinned slot");
@@ -960,7 +1125,9 @@ struct ThinnedStreamPublisher::Impl {
          << ",\"detector_row_layout_version\":" << slot.metadata.row_flips.layout_version
          << ",\"processing_stage\":\""
          << processing_stage_name(slot.runtime.stage)
-         << "\",\"dtype\":\"float32\",\"byte_order\":\"little\""
+         << "\",\"sensor_remap\":" << sensor_remap_description()
+         << ",\"processing_state\":" << processing_state_description()
+         << ",\"dtype\":\"float32\",\"byte_order\":\"little\""
          << ",\"height\":" << height << ",\"width\":" << width
          << ",\"representative_frame_index\":"
          << slot.runtime.representative_frame_index
@@ -969,7 +1136,19 @@ struct ThinnedStreamPublisher::Impl {
       json << ",\"representative\"";
     }
     if (slot.runtime.include_bucket_sum) { json << ",\"sum\""; }
-    json << "]}";
+    const bool has_cumulative =
+        slot.runtime.include_cumulative && slot.accumulation_valid;
+    if (has_cumulative) { json << ",\"cumulative\""; }
+    json << "]";
+    if (has_cumulative) {
+      json << ",\"accumulation\":{\"epoch\":" << slot.accumulation_epoch
+           << ",\"buckets\":" << slot.accumulated_buckets
+           << ",\"frames\":" << slot.accumulated_frames
+           << ",\"effective_frames\":" << slot.accumulated_effective_frames
+           << ",\"stage\":\"" << processing_stage_name(slot.runtime.stage)
+           << "\",\"internal_dtype\":\"float64\"}";
+    }
+    json << "}";
     return json.str();
   }
 
@@ -986,7 +1165,9 @@ struct ThinnedStreamPublisher::Impl {
                                sizeof(float);
     const uint32_t payload_parts =
         static_cast<uint32_t>(slot.runtime.include_representative_frame) +
-        static_cast<uint32_t>(slot.runtime.include_bucket_sum);
+        static_cast<uint32_t>(slot.runtime.include_bucket_sum) +
+        static_cast<uint32_t>(slot.runtime.include_cumulative &&
+                              slot.accumulation_valid);
     if (!send_part(socket, topic_value.data(), topic_value.size(), true) ||
         !send_part(socket, json.data(), json.size(), payload_parts > 0)) {
       return false;
@@ -1002,6 +1183,13 @@ struct ThinnedStreamPublisher::Impl {
     if (slot.runtime.include_bucket_sum) {
       remaining--;
       if (!send_part(socket, slot.sum_host, frame_bytes, remaining > 0)) {
+        return false;
+      }
+    }
+    if (slot.runtime.include_cumulative && slot.accumulation_valid) {
+      remaining--;
+      if (!send_part(socket, slot.cumulative_host, frame_bytes,
+                     remaining > 0)) {
         return false;
       }
     }
@@ -1139,10 +1327,11 @@ struct ThinnedStreamPublisher::Impl {
     if (value.stage == ProcessingStage::kCounted) {
       throw std::runtime_error("counted thinned output is not implemented");
     }
-    if (!value.include_representative_frame && !value.include_bucket_sum) {
+    if (!value.include_representative_frame && !value.include_bucket_sum &&
+        !value.include_cumulative) {
       throw std::runtime_error(
           "thinned stream must include a representative frame, bucket sum, "
-          "or both");
+          "or cumulative frame");
     }
     if (value.representative_frame_index >= frames_per_bucket) {
       throw std::runtime_error(
@@ -1154,6 +1343,14 @@ struct ThinnedStreamPublisher::Impl {
     std::lock_guard<std::mutex> lock(mu);
     const bool rate_changed =
         value.total_refresh_hz != runtime.total_refresh_hz;
+    // The accumulated quantity changed (stage, thresholds) or accumulation was
+    // just switched on: start a new accumulation on every receiver.
+    if (value.stage != runtime.stage ||
+        value.threshold.zlp != runtime.threshold.zlp ||
+        value.threshold.core_loss != runtime.threshold.core_loss ||
+        (value.include_cumulative && !runtime.include_cumulative)) {
+      accumulation_epoch_.fetch_add(1);
+    }
     runtime = value;
     if (rate_changed) { next_due = std::chrono::steady_clock::now(); }
   }
@@ -1164,6 +1361,9 @@ struct ThinnedStreamPublisher::Impl {
   uint32_t frames_per_bucket = 0;
   uint32_t receiver_count = 0;
   std::vector<std::unique_ptr<Slot>> slots;
+  std::vector<double*> accumulators;                 // one per receiver
+  std::vector<AccumulatorState> accumulator_states;  // touched by owner thread only
+  std::atomic<uint64_t> accumulation_epoch_{1};
 
   mutable std::mutex mu;
   std::condition_variable cv;
@@ -1211,6 +1411,25 @@ void ThinnedStreamPublisher::submit(const Reservation& reservation,
                                     cudaStream_t stream) {
   if (!reservation) { return; }
   impl_->submit(static_cast<Impl::Slot*>(reservation.token), stream);
+}
+
+ThinnedStreamPublisher::AccumulationPlan
+ThinnedStreamPublisher::begin_accumulation(
+    const BatchMetadata& metadata, const std::optional<Reservation>& reservation,
+    cudaStream_t stream) {
+  return impl_->begin_accumulation(metadata, reservation, stream);
+}
+
+uint64_t ThinnedStreamPublisher::restart_accumulation() {
+  if (!impl_->config.enabled) {
+    throw std::runtime_error(
+        "thinned-stream capability was not allocated; enable it and restart");
+  }
+  return impl_->accumulation_epoch_.fetch_add(1) + 1;
+}
+
+uint64_t ThinnedStreamPublisher::accumulation_epoch() const {
+  return impl_->accumulation_epoch_.load();
 }
 
 void ThinnedStreamPublisher::drain() { impl_->drain(); }

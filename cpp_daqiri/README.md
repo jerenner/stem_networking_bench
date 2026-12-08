@@ -534,6 +534,13 @@ true whenever `burst_writer.enabled` is true. For multiple receivers, the
 filepath template must include `{receiver}`. Supported substitutions are
 `{receiver}`, `{capture}`, `{stage}`, and `{first_frame}`.
 
+**Burst numbering (monotonic, shared):** `{capture}` is one sequence shared by all receivers of the process (rx0 and rx1 get
+the same number for a capture started together), persisted in `burst_writer.capture_counter_file` (default
+`/data/.stem_burst_counter`, empty = folder scan only) and never reused: a new arm/restart starts at
+max(counter file, 1 + highest number already in the target folder). Files are created exclusively (`H5F_ACC_EXCL`); if a name
+exists anyway the writer uses `..._dupN.h5` and logs it. Logic lives in `rx/stem_capture_counter.h` (test:
+`tests/test_capture_counter.cpp`), so every client of the receiver benefits, not only the GUI.
+
 Supported stages are:
 
 | Stage | Burst dtype | Definition |
@@ -1393,3 +1400,55 @@ a live 100 Gb/s stream and therefore is not a receiver keep-up test.
 | `configs/stem_rx_spark_hds.yaml` | two-Spark RX config with HDS |
 | `scripts/run_igx_loopback.sh` | single-box IGX loopback wrapper |
 | `scripts/run_spark_*.sh` | Spark TX-only, TX+RX, Holoscan RX validation, and parity-sweep wrappers |
+
+## Sensor remap (receiver-side column/row remap)
+
+The receiver can put the pixels into sensor order as the very first operation, in the tile gather (`stem_gather_tile_packets_by_placement`),
+as if the FPGA did it. Dark subtraction, BLR, bursts, the live view and the cumulative all see the remapped frame, and
+the GUI applies no map. Selected at start-up in the supervisor YAML:
+
+```yaml
+sensor_remap:
+  map: none            # none | 10c-site1-H5 (installation site) | 10c (LBNL)
+  file: /data/darks/sensor_remaps.json
+```
+
+* Tables: `configs/sensor_remaps.json`, generated from `gui/sensor_column_map.json` by `scripts/make_receiver_remap.py`
+  (`col[native] -> sensor column`, `vflip[sensor column]` = flip that column vertically after the row orientation; FNV-1a hash stored and checked).
+* The four ZLP read passes stay side by side (columns 0-767, each permuted like the 192-column GUI block); the core is columns 768-3839. Frames
+  stay 1024 x 3840; the GUI averages the ZLP passes for display.
+* The 16-column (core) and 4-column (ZLP) BLR groups stay aligned groups after the remap, so the BLR kernel is unchanged.
+* The dark frame and the valid-pixel mask stored in it are NOT converted: retake the dark after changing the map (burst files and the state carry `sensor_remap` name + hash; the dark records its map in `dark_meta_json`, a runtime load of a dark taken with another map is refused unless `force`).
+* GUI: Apply on restart tab -> Sensor map; it only offers maps the receiver lists (`state.sensor_remap.available`).
+* Tests: `tests/test_sensor_remap.py` (tables == GUI map, groups, C++ helper), `tests/test_sample_kernels.py` (emulated gather == NumPy).
+
+## Supervisor safety nets (restore last good, saved settings)
+
+* **Restore last good.** The supervisor snapshots the config every child is started with. After the child has answered the control endpoint for
+  `STEM_DAQIRI_STABLE_AFTER_SECONDS` (20 s) the snapshot becomes the *last good* config (`STEM_DAQIRI_LAST_GOOD_CONFIG`, default
+  `/tmp/stem_daqiri_last_good.yaml`). If a restarted child exits unexpectedly before that point (missing dark/mask file, GPU memory, invalid
+  combination ...), the supervisor restarts the last good config and reports it in `state.supervisor.restart_guard`
+  (`rolled_back`, `failure_id`, `failure`); the GUI shows a dialog once per failure. Decision logic: `supervisor/stem_restart_guard.h`
+  (`tests/test_restart_guard.cpp`); end-to-end with a fake child: `tests/supervisor_e2e/test_supervisor_rollback.py <supervisor binary>`
+  (build the supervisor with `-DSTEM_DAQIRI_HAVE_ZMQ`, needs yaml-cpp and zmq).
+* **Saved settings.** Set `STEM_DAQIRI_LAST_GOOD_CONFIG=/data/.runtime_state.yaml` (the burst folder) and the last good settings survive container
+  restarts: at start the supervisor copies the blocks `processor, burst_writer, thinned_stream, stem_rx, writer, num_receivers,
+  sensor_remap, receiver0..3` (override with `STEM_DAQIRI_PERSIST_KEYS`) from the saved file over the base YAML. Not restored when
+  `STEM_DAQIRI_FRESH=1`, when the marker `<saved file>.fresh` exists (consumed), or when the base YAML is newer than the saved file. If the
+  restored settings do not start, the base YAML is used and the saved file is kept as `.failed`.
+
+## Runtime dark / BLR / burst stage (float mode)
+
+`processor.always_float: true` (+ `burst_writer.any_stage: true`) makes the receiver always run the float32 path with a zero-filled dark and BLR
+baseline buffers. Then, without a restart: `set_runtime {"processor": {"subtract_dark_frame": b, "apply_blr_correction": b,
+"dark_frame_path": p, "dark_frame_dataset": d}}` switches the flags and/or loads a dark (double-buffered, published atomically between buckets);
+a flag cannot be switched off while the burst/live stage needs it (`dark_subtracted`: dark; `dark_blr`: dark + BLR); and the burst file type
+follows the stage per capture (int16 for raw, float32 otherwise). State: `processor_state{always_float, runtime_switchable,
+subtract_dark_frame, apply_blr_correction, dark_loaded, dark_path, dark_loaded_unix}`. The supervisor saves the child's effective config while it
+is stable, so runtime changes also survive restarts. GUI: Runtime tab -> Processing; with float mode Take dark / Align frames / Full bring-up no
+longer restart the receiver for the burst type, and a dark is loaded without a restart. Costs: float32 slot buffers (2 GB per 128-frame slot)
+and one float pass per bucket. Enable with `windows_tools/igx_floatmode_on.bat` (off: `igx_floatmode_off.bat`).
+
+Runtime dark/BLR changes are refused while the burst writer is armed or writing (a capture would mix settings), and every burst file
+carries a `processing_state` attribute (dark/BLR flags, dark file). The supervisor probes the child itself every 3 s (so the last-good
+promotion and the saving of runtime settings do not depend on a connected GUI), and never saves `burst_writer.start_armed: true`.

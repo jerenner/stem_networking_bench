@@ -129,34 +129,41 @@ void stem_extract_packet_headers(uint8_t** src_ptrs, PacketHeaderInfo* headers,
 // Optional row_flips reverse the entire top imaging block (32..511) and/or
 // map the bottom stream's leading references to 1023..992 and imaging to
 // 512..991 at placement time, never per tile. Native FPGA RX always uses both.
+// Optional remap_col (3840 device uint16: native column -> sensor column) and
+// remap_vflip (3840 device uint8, indexed by sensor column: 1 = flip that
+// column vertically, row -> 1023 - row) apply the full sensor remap as part of
+// the gather (1024x3840 frames only). Both null = no remap.
 void stem_gather_tile_packets_by_placement(
     uint8_t** src_ptrs, const PacketPlacement* placements, uint8_t* dst_base,
     uint16_t available_payload_len, uint16_t header_len, uint32_t num_pkts,
     uint32_t frames, uint32_t frame_height, uint32_t frame_width,
     bool duplicate_prefix_to_simulate_tile_payload, cudaStream_t stream,
     SampleEncoding sample_encoding = SampleEncoding::kUint16,
-    FrameRowFlips row_flips = {});
+    FrameRowFlips row_flips = {}, const uint16_t* remap_col = nullptr,
+    const uint8_t* remap_vflip = nullptr);
 
 // Processor kernels mirror the fused Holoscan correction path. BLR is
 // estimated from the unmodified input (optionally dark-subtracted), then the
 // conversion, dark subtraction, BLR subtraction, and batch mean are performed
 // in one pass for uint16, decoded int16, or float32 input.
+// BLR window: blr_edge_skip rows (pattern + meta = 2 on the detector) are skipped at the detector edge of each
+// half, then blr_rows rows are averaged (top rows 2..31, bottom rows 992..1021 for 2 + 30).
 void stem_compute_blr_baseline(
     const int16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_compute_blr_baseline(
     const uint16_t* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_compute_blr_baseline(
     const float* input, const float* dark_frame, float* baseline,
     uint32_t frames, uint32_t height, uint32_t width, uint32_t blr_rows,
-    uint32_t zlp_width, uint32_t zlp_group_columns,
+    uint32_t blr_edge_skip, uint32_t zlp_width, uint32_t zlp_group_columns,
     uint32_t core_group_columns, bool subtract_dark, cudaStream_t stream);
 
 void stem_correct_with_blr_and_mean(
@@ -212,20 +219,23 @@ void stem_extract_representative_and_sum(
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 void stem_extract_representative_and_sum(
     const uint16_t* input, const float* dark_frame, float* representative,
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 void stem_extract_representative_and_sum(
     const float* input, const float* dark_frame, float* representative,
     float* sum, uint32_t frames, uint32_t height, uint32_t width,
     uint32_t representative_frame_index, bool subtract_dark,
     bool apply_threshold, uint32_t zlp_width, float zlp_threshold,
-    float core_threshold, cudaStream_t stream);
+    float core_threshold, cudaStream_t stream,
+    double* accumulator = nullptr, float* cumulative = nullptr);
 
 }  // namespace stem

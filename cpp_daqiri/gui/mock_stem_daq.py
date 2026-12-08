@@ -76,6 +76,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "representative_frame_index": 64,
             "include_representative_frame": True,
             "include_bucket_sum": True,
+            "include_cumulative": True,
             "queue_depth": 2,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
         },
@@ -156,6 +157,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "rearm_after_write": True,
             "strict_complete": False,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
+            "next_capture_number": 1,  # monotonic {capture} counter, one number per capture shared by the receivers
             "stats": {
                 "captures_started": 0,
                 "captures_written": 0,
@@ -177,6 +179,7 @@ def initial_state(pub_endpoint: str, control_endpoint: str) -> dict:
             "representative_frame_index": 64,
             "include_representative_frame": True,
             "include_bucket_sum": True,
+            "include_cumulative": True,
             "threshold": {"zlp": 0.0, "core_loss": 0.0},
             "stats": {
                 "products_queued": 0,
@@ -199,8 +202,51 @@ def merge(target: dict, update: dict) -> None:
             target[key] = value
 
 
+RECEIVER_STAGES = ("raw", "dark_subtracted", "dark_blr", "corrected", "thresholded", "counted")
+
+
+def _processor_state(state: dict) -> dict:
+    proc = state["effective_config"].get("processor", {})
+    return state.setdefault("processor_state", {
+        "always_float": False, "runtime_switchable": False,
+        "subtract_dark_frame": bool(proc.get("subtract_dark_frame", False)),
+        "apply_blr_correction": bool(proc.get("apply_blr_correction", False)),
+        "dark_loaded": False, "dark_path": "", "dark_loaded_unix": 0,
+    })
+
+
+def _stage_needs(stage: str, dark: bool, blr: bool) -> str | None:
+    """Same rule as validate_processing_stage() in the receiver: what a stage needs that is missing, or None."""
+    if stage == "dark_subtracted" and not dark:
+        return "dark_subtracted requires processor.subtract_dark_frame=true"
+    if stage == "dark_blr" and not (dark and blr):
+        return "dark_blr requires dark subtraction and BLR correction"
+    return None
+
+
+CAMERA_OPERATIONS = ["camera.power_up", "camera.power_down", "detector.resync", "camera.set_gain", "operation.abort"]
+
+
+def enable_camera_control(state: dict) -> None:
+    """--camera-control: capabilities and zlp_gain state as the DoEELS instrument service publishes them."""
+    instrument = state["instrument"]
+    instrument["capabilities"] = {
+        "read_only": False, "camera_control": True, "detector_control": True, "dry_run": False,
+        "commands": ["camera.read_temperature", "camera.read_biases", "detector.read_link_status"] + CAMERA_OPERATIONS}
+    instrument["camera"]["zlp_gain"] = {
+        "words": None, "label": "unknown (not sent since the instrument service started)", "source": "",
+        "sent_at": None, "ok": None, "read_back": False, "power_up_words": [0] * 6, "power_up_label": "HIGH (all 0)"}
+
+
+def _mock_gain_sent(camera: dict, words: list, source: str) -> None:
+    label = ("HIGH (all 0)" if words == [0] * 6 else "LOW (all 0xFFFFFFFF)" if words == [0xFFFFFFFF] * 6
+             else "custom " + " ".join("0x%08X" % w for w in words))
+    camera["zlp_gain"].update(words=list(words), label=label, source=source, sent_at=time.time(), ok=True)
+
+
 def handle(state: dict, request: dict) -> dict:
     command = request.get("command", "get_state")
+    processor_state = _processor_state(state)
     instrument = state["instrument"]
     camera = instrument["camera"]
     detector = instrument["detector"]
@@ -260,6 +306,17 @@ def handle(state: dict, request: dict) -> dict:
         scan.update({"state": "aborted", "running": False})
         operation.update({"state": "cancelled", "step": "aborted"})
         return state
+    if command == "camera.set_gain":  # same checks as doeels_instrument_service (6 int words, 0..0xFFFFFFFF)
+        words = request.get("words")
+        if (set(request) - {"command", "request_id", "words"} or not isinstance(words, list) or len(words) != 6
+                or not all(type(w) is int and 0 <= w <= 0xFFFFFFFF for w in words)):
+            raise ValueError("ZLP gain needs 6 integer words in 0..0xFFFFFFFF")
+        _mock_gain_sent(camera, words, "set_gain")
+        operation.update({"id": "mock-{}".format(int(time.monotonic() * 1000)), "name": command,
+                          "state": "completed", "step": "gain sent", "completed_steps": 1, "total_steps": 1,
+                          "error": "", "steps": [{"name": "ZLP gain", "ok": True, "seconds": 0, "detail": "ok",
+                                                  "reply": "(mock)"}]})
+        return state
     if command in immediate_operations:
         message, steps = immediate_operations[command]
         operation.update(
@@ -275,6 +332,8 @@ def handle(state: dict, request: dict) -> dict:
         )
         if command == "camera.power_up":
             camera.update({"power_state": "ready", "temperature_c": -20.0})
+            if "zlp_gain" in camera:
+                _mock_gain_sent(camera, camera["zlp_gain"]["power_up_words"], "power_up")
         elif command == "camera.power_down":
             camera.update(
                 {
@@ -305,8 +364,43 @@ def handle(state: dict, request: dict) -> dict:
         state["message"] = message
         return state
     if command == "set_runtime":
+        if "processor" in request:
+            # receiver: runtime dark/BLR needs processor.always_float; a flag cannot go off while a stage needs it
+            node = request["processor"]
+            if not processor_state["always_float"]:
+                raise ValueError("runtime dark/BLR switching needs processor.always_float=true (start-up setting)")
+            if state["burst_writer"].get("armed") or state["burst_writer"].get("busy"):
+                raise ValueError("dark/BLR settings cannot change while the burst writer is armed or writing: disarm it first")
+            dark = bool(node.get("subtract_dark_frame", processor_state["subtract_dark_frame"]))
+            blr = bool(node.get("apply_blr_correction", processor_state["apply_blr_correction"]))
+            for section, label in (("burst_writer", "burst_writer"), ("thinned_stream", "thinned_stream")):
+                problem = _stage_needs(state[section]["processing_stage"], dark, blr)
+                if problem:
+                    raise ValueError(f"{label}.processing_stage={problem}")
+            processor_state.update({"subtract_dark_frame": dark, "apply_blr_correction": blr})
+            root = {"subtract_dark_frame": dark, "apply_blr_correction": blr}
+            if node.get("dark_frame_path"):
+                processor_state.update({"dark_loaded": True, "dark_path": node["dark_frame_path"], "dark_loaded_unix": 1})
+                root.update({"dark_frame_path": node["dark_frame_path"],
+                             "dark_frame_dataset": node.get("dark_frame_dataset", "/processed")})
+            for config in ("effective_config", "pending_config"):
+                state[config].setdefault("processor", {}).update(root)
+        for section in ("thinned_stream", "burst_writer"):
+            if section in request and request[section].get("processing_stage") in ("dark_subtracted", "dark_blr"):
+                problem = _stage_needs(request[section]["processing_stage"], processor_state["subtract_dark_frame"],
+                                       processor_state["apply_blr_correction"])
+                if problem:
+                    raise ValueError(f"{section}.processing_stage={problem}")
+            stage = request.get(section, {}).get("processing_stage")
+            if stage is not None and stage not in RECEIVER_STAGES:  # receiver parse_processing_stage()
+                raise ValueError("processing stage must be " + ", ".join(RECEIVER_STAGES))
         if "thinned_stream" in request:
-            update = request["thinned_stream"]
+            update = dict(request["thinned_stream"])
+            accumulation = update.pop("accumulation", None)
+            if accumulation is not None:
+                if accumulation.get("action") != "restart":
+                    raise ValueError("accumulation action must be restart")
+                state["accumulation_epoch"] = state.get("accumulation_epoch", 1) + 1
             state["thinned_stream"].update(update)
             root = state["effective_config"]["thinned_stream"]
             root.update(update)
@@ -314,12 +408,15 @@ def handle(state: dict, request: dict) -> dict:
         if "burst_writer" in request:
             update = dict(request["burst_writer"])
             action = update.pop("action", "")
+            base = int(update.pop("capture_index_base", 0) or 0)  # coordinator floor (several hosts), never lowers
             state["burst_writer"].update(update)
             state["effective_config"]["burst_writer"].update(update)
             state["pending_config"]["burst_writer"].update(update)
             if action == "arm":
                 state["burst_writer"]["armed"] = True
                 state["burst_writer"]["stats"]["captures_started"] += 1
+                burst = state["burst_writer"]
+                burst["next_capture_number"] = max(int(burst.get("next_capture_number", 1)), base)
             elif action in {"disarm", "abort"}:
                 state["burst_writer"]["armed"] = False
         return state
@@ -351,6 +448,33 @@ def handle(state: dict, request: dict) -> dict:
     return state
 
 
+def simulate_burst_write(state: dict, receiver: int, sim: dict) -> bool:
+    """--simulate-bursts: count one capture of `receiver` as written while the burst writer is armed (no file is written).
+    Each receiver writes capture_count captures per arm (0 = unlimited); when all receivers are done the writer disarms.
+    sim holds the per-arm counters between calls. Returns True when a capture was counted."""
+    burst = state["burst_writer"]
+    if not burst.get("armed"):
+        return False
+    stats = burst["stats"]
+    if sim.get("arm") != stats["captures_started"]:
+        sim.clear()
+        sim["arm"] = stats["captures_started"]
+        sim["per_rx"] = {}
+    count = int(burst.get("capture_count", 1))
+    done = sim["per_rx"].get(receiver, 0)
+    if count and done >= count:
+        return False
+    if done + 1 > max(sim["per_rx"].values(), default=0):  # the first receiver to reach a new capture takes its number
+        burst["next_capture_number"] = int(burst.get("next_capture_number", 1)) + 1
+    sim["per_rx"][receiver] = done + 1
+    stats["captures_written"] += 1
+    stats["buckets_captured"] += int(burst.get("buckets_per_capture", 1))
+    receivers = int(state["effective_config"].get("num_receivers", 2))
+    if count and len(sim["per_rx"]) >= receivers and all(n >= count for n in sim["per_rx"].values()):
+        burst["armed"] = False
+    return True
+
+
 def synthetic_frame(receiver: int, batch: int, height: int, width: int) -> np.ndarray:
     rows = np.arange(height, dtype=np.float32)[:, None]
     columns = np.arange(width, dtype=np.float32)[None, :]
@@ -369,6 +493,13 @@ def main() -> None:
     parser.add_argument("--control-endpoint", default="tcp://127.0.0.1:5557")
     parser.add_argument("--height", type=int, default=256)
     parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--simulate-bursts", action="store_true",
+                        help="count armed burst captures as written (no files) so multi-step jobs like Take dark can proceed")
+    parser.add_argument("--camera-control", action="store_true",
+                        help="announce the DoEELS camera operations (power up/down, ADC resync, ZLP gain) like the "
+                             "doeels instrument service, so the GUIs show their camera controls")
+    parser.add_argument("--always-float", action="store_true",
+                        help="behave like a receiver started with processor.always_float (runtime dark/BLR/stage switching)")
     args = parser.parse_args()
 
     context = zmq.Context.instance()
@@ -379,6 +510,10 @@ def main() -> None:
     poller = zmq.Poller()
     poller.register(control, zmq.POLLIN)
     state = initial_state(args.pub_endpoint, args.control_endpoint)
+    if args.camera_control:
+        enable_camera_control(state)
+    if args.always_float:
+        _processor_state(state).update({"always_float": True, "runtime_switchable": True})
     running = True
 
     def stop(*_args) -> None:
@@ -393,6 +528,8 @@ def main() -> None:
         f"Mock STEM DAQ: PUB {args.pub_endpoint}, REP {args.control_endpoint}",
         flush=True,
     )
+    cumulative_state: dict = {}
+    burst_sim: dict = {}
     while running:
         events = dict(poller.poll(20))
         if control in events:
@@ -409,6 +546,15 @@ def main() -> None:
             receiver = batch % 2
             frame = synthetic_frame(receiver, batch, args.height, args.width)
             bucket_sum = frame * (120 + 8 * math.sin(batch / 9))
+            epoch = state.get("accumulation_epoch", 1)
+            if cumulative_state.get("epoch") != epoch:
+                cumulative_state.clear()
+                cumulative_state["epoch"] = epoch
+            record = cumulative_state.setdefault(
+                receiver, {"image": np.zeros_like(bucket_sum, dtype=np.float64), "buckets": 0}
+            )
+            record["image"] += bucket_sum
+            record["buckets"] += 1
             stage = state["thinned_stream"]["processing_stage"]
             topic = f"{state['thinned_stream']['topic_prefix']}/rx/{receiver}/{stage}"
             parts = ["metadata"]
@@ -419,6 +565,9 @@ def main() -> None:
             if state["thinned_stream"]["include_bucket_sum"]:
                 parts.append("sum")
                 payloads.append(bucket_sum.astype("<f4").tobytes())
+            if state["thinned_stream"].get("include_cumulative", True):
+                parts.append("cumulative")
+                payloads.append(record["image"].astype("<f4").tobytes())
             metadata = {
                 "schema": "stem.thinned.v1",
                 "receiver_id": receiver,
@@ -439,6 +588,15 @@ def main() -> None:
                 ],
                 "parts": parts,
             }
+            if "cumulative" in parts:
+                metadata["accumulation"] = {
+                    "epoch": epoch,
+                    "buckets": record["buckets"],
+                    "frames": record["buckets"] * 128,
+                    "effective_frames": float(record["buckets"] * 128),
+                    "stage": stage,
+                    "internal_dtype": "float64",
+                }
             publisher.send_multipart(
                 [
                     topic.encode(),
@@ -446,6 +604,8 @@ def main() -> None:
                     *payloads,
                 ]
             )
+            if args.simulate_bursts:
+                simulate_burst_write(state, receiver, burst_sim)
             state["thinned_stream"]["stats"]["products_queued"] += 1
             state["thinned_stream"]["stats"]["products_published"] += 1
             batch += 1

@@ -50,3 +50,7 @@ lookback/results/**/*.log
 lookback/cpp/engine_test
 lookback/cpp/lookback_bench
 .ruff_cache/
+
+# DM extension: local VM test outputs and capture-set manifests
+cpp_daqiri/dm_ext/vm/vm_setup_results.txt
+cpp_daqiri/dm_ext/capture_sets/

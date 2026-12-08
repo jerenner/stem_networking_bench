@@ -1,0 +1,27 @@
+{
+  "_comment": "Template for the system away from LBL: the Arista, igx-daq, igx-daq2 (+ HTG boards and camera head on private cables). Replace the ADDRESS placeholders; .local names work if the network has mDNS (avahi on the IGXs), otherwise use IP addresses or /etc/hosts names.",
+  "site": "new-site",
+  "_ssh_config": "On the GUI computer: Host igx-daq igx-daq2 / HostName <address> / User daquser / IdentityFile ~/.ssh/<key> (one block per host if the addresses are not <alias>.local).",
+  "hosts": {
+    "rx":  {"ssh": "igx-daq2", "address": "igx-daq2.local"},
+    "aux": {"ssh": "igx-daq",  "address": "igx-daq.local"}
+  },
+  "supervisor": {"host": "rx", "stream_port": 5556, "control_port": 5557},
+  "boards": {
+    "master": {"ip": "192.168.1.128", "host": "rx"},
+    "slave":  {"ip": "192.168.1.129", "host": "aux"}
+  },
+  "receivers": {
+    "rx":  {"ports": ["enP5p3s0f0np0", "enP5p3s0f1np1"], "src_ip": "192.168.3.5"},
+    "aux": {"ports": ["enP5p3s0f0np0", "enP5p3s0f1np1"], "src_ip": "192.168.3.3"}
+  },
+  "board_data_ips": ["192.168.3.16", "192.168.3.17", "192.168.3.18", "192.168.3.19",
+                     "192.168.3.20", "192.168.3.21", "192.168.3.22", "192.168.3.23"],
+  "dark": {"host": "rx", "repo": "~/claude_work/stem_networking_bench",
+           "archive_dir": "~/jrenner/stem_daqiri_run/bursts/darks", "container_dir": "/data/darks"},
+  "camera_head": {"address": "192.168.111.90", "user": "root",
+                  "_comment": "cabled to the GUI/DigitalMicrograph computer (mock: the Mac, 192.168.111.x on a USB Ethernet adapter); the supervisor (rx) reaches it through that computer, which must accept SSH (Remote Login) for the rx host key",
+                  "jump": {"host": "GUI-COMPUTER-ADDRESS", "user": "GUI-COMPUTER-USER", "port": 22}},
+  "daq_server": {"host": null},
+  "logs": {"liveness_dir": "~/claude_work/liveness"}
+}

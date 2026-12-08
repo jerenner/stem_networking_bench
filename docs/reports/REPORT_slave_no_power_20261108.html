@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Slave HTG-940 not powering up - 2026-11-08</title>
+<style>
+@page{size:Letter;margin:16mm}
+body{font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:10.5pt;line-height:1.38;color:#111}
+h1{font-size:17pt;margin:0 0 2pt}h2{font-size:12.5pt;margin:14pt 0 4pt;border-bottom:1px solid #999;padding-bottom:2pt}
+.sub{color:#555;font-size:9.5pt;margin-bottom:8pt}
+table{border-collapse:collapse;width:100%;margin:4pt 0;font-size:9.5pt}th,td{border:1px solid #aaa;padding:3pt 5pt;vertical-align:top;text-align:left}th{background:#eee}
+.bad{background:#fde4e4}.ok{background:#e4f5e4}code{font-size:9pt;background:#f2f2f2;padding:0 2px}
+ul{margin:3pt 0 3pt 16pt;padding:0}li{margin:1.5pt 0}
+.box{border:1px solid #c33;background:#fff4f4;padding:6pt 8pt;margin:6pt 0}
+</style></head><body>
+<h1>Slave HTG-940 does not power up / configure</h1>
+<div class="sub">DoEELS / TLBBTC DAQ &middot; 2026-11-08 (PST) &middot; prepared for Thorsten &middot; slave = DNA 40020000019676084D108285, JTAG cable 210249B06C0C, S3-1 OFF, slow control 192.168.1.129, 100GE .20-.23 on Arista Et19/21/23/25</div>
+
+<div class="box"><b>Summary.</b> Since this morning's first power cycle the slave board does not run any design: no light on its four 100G links, no 1G slow-control answer, DNA reads all zeros, JTAG programming fails with <i>End of startup status: LOW</i>, and the FPGA's SYSMON reads 0 V on VCCINT, VCCAUX and VCCBRAM. The master board (same firmware, same NetBooter) is healthy. A clean power cycle done through the NetBooter web page did not revive the slave. Everything points at a <b>board-level power / reset problem on the slave</b> that we cannot fix remotely. We need someone to look at the board and your advice on what to check.</div>
+
+<h2>1. What changed and when</h2>
+<table><tr><th>Time (PST)</th><th>Event</th></tr>
+<tr><td>11-07 10:29</td><td>Earlier, same symptom: after a NetBooter cycle the slave was silent for ~7.8 h and only came back at the 18:17 power cycle. The slave has also reverted/failed to boot before (10-28, 11-02: JTAG load failed with the same message and DNA zeros; a real power cycle cured it then).</td></tr>
+<tr><td>11-07 18:17</td><td>Last good state: Full bring-up OK on both boards (build10d x4, both from flash). Boards had been running since.</td></tr>
+<tr><td>11-08 06:03</td><td>Both boards still fine one minute before (liveness log: both rx_valid 0x3fffffff, ~9150 fps). GUI Full bring-up with NetBooter power cycle (10 s off): master comes back, <b>slave never answers</b>. Repeated at 06:47 and 07:06: same.</td></tr>
+<tr><td>07:26</td><td>Arista: slave ports Et19/21/23/25 <b>notconnect, Rx power &minus;30 dBm on all 16 lanes</b> (no light from the board). Master ports connected, Rx about &minus;0.7 to &minus;2.2 dBm. Only the master's MACs in the VLAN 300 table.</td></tr>
+<tr><td>07:33</td><td>Scripted NetBooter cycle with 60 s off: slave still silent for 9 min. (The master answered ~1 s after power-on, so we doubt this particular cycle cut power; treat as inconclusive.)</td></tr>
+<tr><td>08:1x</td><td>Manual power cycle on the NetBooter web page, both outlets verified OFF then ON, Vivado/hw_server closed. Master's CMAC counters reset (so power was really cut) and it came back; <b>slave still silent</b> after 7+ min.</td></tr>
+<tr><td>08:28</td><td>Vivado Lab on the DM PC (both JTAG cables plugged): details below.</td></tr></table>
+
+<h2>2. Vivado measurements</h2>
+<table><tr><th></th><th>Master (cable 210249B06C0B)</th><th>Slave (cable 210249B06C0C)</th></tr>
+<tr><td>Device state</td><td class="ok">programmed, design with 9 ILA cores (build10d)</td><td class="bad">not programmed, DONE = 0</td></tr>
+<tr><td>JTAG IDCODE</td><td>xcvu13p (04B51093)</td><td>xcvu13p (04B51093) &ndash; the TAP responds</td></tr>
+<tr><td>FUSE_DNA</td><td>(...35800585 expected)</td><td class="bad">000000000000000000000000</td></tr>
+<tr><td>SYSMON temp / VCCINT / VCCAUX / VCCBRAM</td><td class="ok">79.3 &deg;C / 0.829 V / 1.787 V / 0.850 V</td><td class="bad">&minus;279.4 (raw 0) / 0.000 / 0.000 / 0.000 V</td></tr>
+<tr><td><code>boot_hw_device</code> (reconfigure from flash)</td><td>&ndash;</td><td class="bad">fails after the full 180 s wait</td></tr>
+<tr><td><code>program_hw_devices</code> with the known-good build10d x4 .bit (63,565,935 B)</td><td>not attempted (programmed)</td><td class="bad">ERROR 27-3165 End of startup status: LOW</td></tr></table>
+<p>Observation: the JTAG TAP answers (IDCODE), yet SYSMON and DNA read zero. This looks like a device that is held in power-on reset / not out of its configuration logic reset (a supply or power-good not up, or PROGRAM_B / reset held low), rather than a bad bitstream or flash image. We have not been able to confirm which rail.</p>
+
+<h2>3. What we ruled out</h2>
+<ul><li>Slave 1G cable / NIC on the IGX, ARP, Arista config: no light and no JTAG state change, so not network-side.</li>
+<li>Bitstream or flash content as the primary cause: the same bitstream is running on the master; a bad flash image would still allow a JTAG load and DNA read.</li>
+<li>An open JTAG session blocking flash boot: Vivado, hw_server.exe and cs_server.exe were closed during the 08:1x cycle.</li>
+<li>Short off time: a manual cycle with the outlets confirmed off for 60 s did not help.</li></ul>
+
+<h2>4. What we would like done / asked</h2>
+<ul><li><b>Look at the slave board:</b> LEDs D14 (DONE) and D15 (INIT_B), any rail power-good LEDs; is its 12 V brick very hot or dead; is the power connector seated?</li>
+<li><b>Swap test:</b> swap the 12 V supplies between master and slave. If the fault follows the brick the supply is at fault; if it stays with the board the board's input or regulators are suspect.</li>
+<li>If someone has a meter: check VCCINT (~0.85 V), VCCAUX (1.8 V), VCCBRAM (0.85 V), and the power-good / PROGRAM_B lines on the slave.</li>
+<li><b>Question for you:</b> is there a known failure mode on this board (power sequencing, a supervisor holding the FPGA in reset, a regulator that latches off) that matches a board that works for days and then fails to come up after a power cycle? The brick overheating seen on 10-29 may be related.</li>
+<li>After the board is powered correctly we plan to JTAG-load build10d x4 first, then reflash the slave's flash (single chip U17, x4); files are ready.</li></ul>
+
+<h2>5. Other notes</h2>
+<ul><li>The <b>master reads 79.3 &deg;C</b> (idle, no JESD). Earlier we saw 51&ndash;56 &deg;C. Still below limits but worth a check of fans / airflow in the enclosure.</li>
+<li>Until the slave is fixed only half of the sensor (master tiles) is available and the beam test of the site column map (10c-site1) is on hold.</li>
+<li>Full detail is in the liveness logs (igx-daq2 <code>~/claude_work/liveness/</code>, UTC timestamps) and the Vivado console output from the DM PC.</li></ul>
+</body></html>

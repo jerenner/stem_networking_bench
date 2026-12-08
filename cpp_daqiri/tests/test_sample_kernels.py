@@ -45,6 +45,7 @@ def kernel_body(source, name):
 HARNESS = r'''
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -65,7 +66,7 @@ namespace stem {
 // KERNELS
 }
 
-int main() {
+int main(int argc, char** argv) {
   using namespace stem;
   constexpr uint32_t pixels = FRAME_HEIGHT * FRAME_WIDTH;
   constexpr uint32_t headers = 106;
@@ -165,11 +166,34 @@ int main() {
       std::vector<float> baseline(frames * 2 * 2), baseline_float(baseline.size());
       launch(1, [&] {
         stem_compute_blr_baseline_kernel(input.data(), dark.data(), baseline.data(),
-            frames, height, width, 1, 2, 2, 2, 1, 2, subtract_dark);
+            frames, height, width, 1, 0, 2, 2, 2, 1, 2, subtract_dark);
         stem_compute_blr_baseline_kernel(float_input.data(), dark.data(), baseline_float.data(),
-            frames, height, width, 1, 2, 2, 2, 1, 2, subtract_dark);
+            frames, height, width, 1, 0, 2, 2, 2, 1, 2, subtract_dark);
       });
       require(baseline == baseline_float);
+      // BLR window: blr_rows=2 rows after skipping blr_edge_skip rows at the detector edge of each half
+      // (top: rows skip..skip+1, bottom: rows height-skip-2 .. height-skip-1), checked against a plain CPU average.
+      for (uint32_t skip : {0u, 1u}) {
+        std::vector<float> win(frames * 2 * 2);
+        launch(1, [&] {
+          stem_compute_blr_baseline_kernel(input.data(), dark.data(), win.data(),
+              frames, height, width, 2, skip, 2, 2, 2, 1, 2, subtract_dark);
+        });
+        for (uint32_t f = 0; f < frames; ++f) {
+          for (uint32_t half = 0; half < 2; ++half) {
+            const uint32_t row0 = half == 0 ? skip : height - skip - 2;
+            for (uint32_t bin = 0; bin < 2; ++bin) {
+              float sum = 0;
+              for (uint32_t r = row0; r < row0 + 2; ++r) {
+                for (uint32_t c = bin * 2; c < bin * 2 + 2; ++c) {
+                  sum += float(input[f * size + r * width + c]) - (subtract_dark ? dark[r * width + c] : 0.0f);
+                }
+              }
+              require(win[(f * 2 + half) * 2 + bin] == sum / 4.0f);
+            }
+          }
+        }
+      }
       std::vector<float> corrected(input.size()), mean(size);
       launch(1, [&] {
         stem_correct_with_blr_and_mean_kernel(input.data(), dark.data(), baseline.data(),
@@ -218,7 +242,7 @@ int main() {
       launch(1, [&] {
         stem_extract_representative_and_sum_kernel(input.data(), dark.data(),
             representative.data(), sums.data(), frames, size, width, 1,
-            subtract_dark, threshold, 2, -2, 1);
+            subtract_dark, threshold, 2, -2, 1, nullptr, nullptr);  // accumulator, cumulative unused here
       });
       for (uint32_t pixel = 0; pixel < size; ++pixel) {
         float sum = 0;
@@ -232,9 +256,71 @@ int main() {
       }
     }
   }
+  // Sensor remap (argv: tables.bin out_remap.bin out_plain.bin): gather one full frame with and without
+  // the remap tables (native row orientation both times); the Python side checks the relation.
+  if (argc == 4) {
+    std::vector<uint16_t> remap_col(FRAME_WIDTH);
+    std::vector<uint8_t> remap_vflip(FRAME_WIDTH);
+    {
+      FILE* in = std::fopen(argv[1], "rb");
+      require(in != nullptr);
+      require(std::fread(remap_col.data(), 2, FRAME_WIDTH, in) == FRAME_WIDTH);
+      require(std::fread(remap_vflip.data(), 1, FRAME_WIDTH, in) == FRAME_WIDTH);
+      std::fclose(in);
+    }
+    std::vector<std::vector<uint16_t>> packets(FULL_FRAME_TILE_PACKETS);
+    std::vector<uint8_t*> pointers(FULL_FRAME_TILE_PACKETS);
+    std::vector<PacketPlacement> placements(FULL_FRAME_TILE_PACKETS);
+    for (uint32_t tile = 0; tile < FULL_FRAME_TILE_PACKETS; ++tile) {
+      uint32_t row, col, h, w;
+      require(tile_geometry(tile, row, col, h, w));
+      packets[tile].resize(TILE_SAMPLES);
+      for (uint32_t i = 0; i < TILE_SAMPLES; ++i) {
+        packets[tile][i] = static_cast<uint16_t>(((row + i / w) * 7 + (col + i % w) * 13) % 4096);
+      }
+      pointers[tile] = reinterpret_cast<uint8_t*>(packets[tile].data());
+      placements[tile] = {0, static_cast<uint16_t>(tile), 0, 1};
+    }
+    for (int variant = 0; variant < 2; ++variant) {
+      std::vector<int16_t> frame(pixels, 0);
+      launch(FULL_FRAME_TILE_PACKETS, [&] {
+        stem_gather_tile_packets_by_placement_kernel<true, true>(
+            pointers.data(), placements.data(), reinterpret_cast<uint8_t*>(frame.data()), 8192, 0,
+            FULL_FRAME_TILE_PACKETS, 1, FRAME_HEIGHT, FRAME_WIDTH, false, fpga_detector_row_flips(),
+            variant == 0 ? remap_col.data() : nullptr, variant == 0 ? remap_vflip.data() : nullptr);
+      });
+      FILE* out = std::fopen(argv[2 + variant], "wb");
+      require(out != nullptr);
+      require(std::fwrite(frame.data(), 2, pixels, out) == pixels);
+      std::fclose(out);
+    }
+    return 0;
+  }
   std::cout << "PASS actual gather/BLR/correction/mean/mask/preview CUDA bodies (CPU emulation)\n";
 }
 '''
+
+
+def run_remap_check(binary, tmp):
+    """Gather a full frame through the emulated kernel with the generated H5 / 10c remap tables."""
+    import json
+    import numpy as np
+    sys_path = str(Path(__file__).resolve().parents[1] / "scripts")
+    import sys
+    sys.path.insert(0, sys_path)
+    import make_receiver_remap as mrr
+    with open(mrr.DEFAULT_MAP_FILE) as handle:
+        data = json.load(handle)
+    for name in ["10c-site1-H5", "10c"]:
+        col, vflip = mrr.build_remap(data[name])
+        (tmp / "tables.bin").write_bytes(col.astype("<u2").tobytes() + vflip.astype(np.uint8).tobytes())
+        subprocess.run([str(binary), str(tmp / "tables.bin"), str(tmp / "remap.bin"), str(tmp / "plain.bin")], check=True)
+        remap = np.fromfile(tmp / "remap.bin", dtype="<i2").reshape(1024, 3840)
+        plain = np.fromfile(tmp / "plain.bin", dtype="<i2").reshape(1024, 3840)
+        expected = mrr.apply_remap(plain, col, vflip)
+        assert np.array_equal(remap, expected), f"remap gather mismatch for {name}"
+        assert np.count_nonzero(remap) > 0.99 * remap.size, np.count_nonzero(remap)
+    print("PASS sensor remap gather (CPU emulation) == NumPy reference for 10c-site1-H5 and 10c")
 
 
 def main():
@@ -255,6 +341,7 @@ def main():
                     "-o", str(path / "test")]
         subprocess.run(command, check=True)
         subprocess.run([str(path / "test")], check=True)
+        run_remap_check(path / "test", path)
 
 
 if __name__ == "__main__":

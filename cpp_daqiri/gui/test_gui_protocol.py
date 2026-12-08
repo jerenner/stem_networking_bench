@@ -4,15 +4,18 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from mock_stem_daq import handle, initial_state
-from stem_daq_gui import MainWindow, decode_product
+from stem_daq_gui import MainWindow, decode_product, operation_text, plan_alignment, step_log_text
 
 
 class InstrumentHost(QtWidgets.QWidget):
@@ -247,6 +250,255 @@ class InstrumentPanelTest(unittest.TestCase):
         finally:
             panel.close()
             host.close()
+
+
+class CameraControlTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    DOEELS = {
+        "enabled": True, "service_online": True, "mode": "doeels_hardware",
+        "capabilities": {"read_only": False, "dry_run": False, "commands": [
+            "camera.read_temperature", "camera.read_biases", "camera.power_up", "camera.power_down",
+            "detector.resync", "operation.abort"]},
+        "camera": {"power_state": "configured_unsynced", "power_state_source": "commanded"},
+        "detector": {"boards": [{"name": "master", "status": "ready"}, {"name": "slave", "status": "ready"}]},
+        "operation": {"state": "completed"},
+    }
+
+    def panel(self):
+        host = QtWidgets.QWidget()
+        host.requests = []
+        host.send_control = lambda tag, request: host.requests.append(request)
+        host.panel = MainWindow._instrument_tab(host)  # keep the returned widget alive
+        return host
+
+    GAIN = {"words": None, "label": "unknown", "source": "", "sent_at": None, "ok": None, "read_back": False,
+            "power_up_words": [0] * 6, "power_up_label": "HIGH (all 0)"}
+
+    def with_gain(self, gain=None, commands_extra=("camera.set_gain",)):
+        state = json.loads(json.dumps(self.DOEELS))
+        state["capabilities"]["commands"] += list(commands_extra)
+        state["camera"]["zlp_gain"] = dict(self.GAIN, **(gain or {}))
+        return state
+
+    def test_zlp_gain_status_and_apply_enabled_only_with_set_gain(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, self.with_gain())
+        self.assertTrue(host.zlp_gain_apply.isEnabled())
+        self.assertIn("unknown (not sent", host.zlp_gain_status.text())
+        self.assertIn("power-up sends HIGH (all 0)", host.zlp_gain_status.text())
+        self.assertIn("not read back", host.zlp_gain_status.text())
+        MainWindow._update_instrument(host, self.with_gain({"words": [0xFFFFFFFF] * 6, "label": "LOW (all 0xFFFFFFFF)",
+                                                            "source": "set_gain", "sent_at": 1.7e9, "ok": True}))
+        self.assertIn("last sent: LOW (all 0xFFFFFFFF) by Apply", host.zlp_gain_status.text())
+        MainWindow._update_instrument(host, dict(self.DOEELS))  # older service: no camera.set_gain
+        self.assertFalse(host.zlp_gain_apply.isEnabled())
+        self.assertIn("not reported", host.zlp_gain_status.text())
+
+    def test_zlp_gain_apply_sends_checked_words_after_confirmation(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, self.with_gain())
+        yes, no = QtWidgets.QMessageBox.StandardButton.Yes, QtWidgets.QMessageBox.StandardButton.No
+        host.zlp_gain_preset.setCurrentIndex(host.zlp_gain_preset.findData("low"))
+        self.assertFalse(host.zlp_gain_words.isEnabled())
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=no):
+            host.zlp_gain_apply.click()
+        self.assertEqual(host.requests, [])
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes) as asked:
+            host.zlp_gain_apply.click()
+        self.assertIn("no ADC resync", asked.call_args[0][2])
+        self.assertEqual(host.requests, [{"command": "camera.set_gain", "words": [0xFFFFFFFF] * 6}])
+        host.zlp_gain_preset.setCurrentIndex(host.zlp_gain_preset.findData("custom"))
+        self.assertTrue(host.zlp_gain_words.isEnabled())
+        host.zlp_gain_words.setText("0 0 0xFFFFFFFF 0 0")  # five words
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warned, \
+                mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes):
+            host.zlp_gain_apply.click()
+        self.assertIn("need 6 words", warned.call_args[0][2])
+        host.zlp_gain_words.setText("0 0 0xFFFFFFFF 0 0 16")
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=yes):
+            host.zlp_gain_apply.click()
+        self.assertEqual(host.requests[-1], {"command": "camera.set_gain", "words": [0, 0, 0xFFFFFFFF, 0, 0, 16]})
+
+    def test_mock_camera_control_gain(self):
+        from mock_stem_daq import enable_camera_control
+        state = initial_state("tcp://127.0.0.1:1", "tcp://127.0.0.1:2")
+        enable_camera_control(state)
+        handle(state, {"command": "camera.power_up"})
+        self.assertEqual(state["instrument"]["camera"]["zlp_gain"]["source"], "power_up")
+        handle(state, {"command": "camera.set_gain", "words": [0xFFFFFFFF] * 6})
+        gain = state["instrument"]["camera"]["zlp_gain"]
+        self.assertEqual((gain["words"], gain["label"]), ([0xFFFFFFFF] * 6, "LOW (all 0xFFFFFFFF)"))
+        for bad in ({"command": "camera.set_gain", "words": [0] * 5},
+                    {"command": "camera.set_gain", "words": ["0"] * 6},
+                    {"command": "camera.set_gain", "words": [0] * 6, "line": "x"}):
+            with self.assertRaises(ValueError):
+                handle(state, bad)
+
+    def test_group_shown_only_for_a_service_with_operations(self):
+        host = self.panel()
+        MainWindow._update_instrument(host, dict(self.DOEELS))
+        self.assertFalse(host.camera_control.isHidden())
+        self.assertTrue(host.camera_buttons["detector.resync"].isEnabled())
+        self.assertFalse(host.camera_abort_button.isEnabled())
+        self.assertIn("slave ready", host.camera_state_label.text())
+        readonly = dict(self.DOEELS, mode="hardware_readonly",
+                        capabilities={"read_only": True, "commands": ["camera.read_temperature"]})
+        MainWindow._update_instrument(host, readonly)
+        self.assertTrue(host.camera_control.isHidden())
+
+    def test_busy_service_disables_operations_and_enables_abort(self):
+        host = self.panel()
+        busy = dict(self.DOEELS, operation={"name": "camera.power_up", "state": "running",
+                                            "completed_steps": 4, "total_steps": 46, "step": "bias avdd 2.5"})
+        MainWindow._update_instrument(host, busy)
+        self.assertFalse(host.camera_buttons["camera.power_up"].isEnabled())
+        self.assertTrue(host.camera_abort_button.isEnabled())
+        self.assertEqual(host.instrument_operation.text(), "camera.power_up: running, step 5/46: bias avdd 2.5")
+        host.camera_abort_button.click()
+        self.assertEqual(host.requests, [{"command": "operation.abort"}])
+
+    def test_dry_run_is_labelled(self):
+        host = self.panel()
+        dry = dict(self.DOEELS, capabilities=dict(self.DOEELS["capabilities"], dry_run=True))
+        MainWindow._update_instrument(host, dry)
+        self.assertIn("DRY RUN", host.camera_control.title())
+
+    def test_step_log_shows_steps_errors_and_known_replies(self):
+        text = step_log_text({"name": "camera.power_up", "id": "op-00003", "state": "running", "step": "bias avdd 2.5",
+                              "steps": [{"name": "start.sh", "ok": True, "seconds": 33.1, "detail": "exit 0 (not checked)"},
+                                        {"name": "ADC phase -9000.0 ps", "ok": True, "seconds": 1.1, "detail": "ok",
+                                         "reply": "Error: soft reset 255(-2)"}]})
+        self.assertIn(" 1 ok    33.1s  start.sh  [exit 0 (not checked)]", text)
+        self.assertIn("reply: Error: soft reset 255(-2)", text)
+        self.assertTrue(text.endswith("... bias avdd 2.5"))
+
+    def test_operation_text_lists_failed_steps(self):
+        text = operation_text({"name": "detector.resync", "state": "failed", "error": "slave [3]",
+                               "steps": [{"name": "ADC 0x04 0x0000", "ok": True},
+                                         {"name": "HTG-940 rx_valid on enabled tiles", "ok": False}]})
+        self.assertEqual(text, "detector.resync: failed (failed steps: HTG-940 rx_valid on enabled tiles)\nslave [3]")
+        self.assertEqual(operation_text({}), "No instrument operation")
+
+
+class BoardJobTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def window(self):
+        w = MainWindow("tcp://127.0.0.1:1", "tcp://127.0.0.1:2", "stem/", 1.0, True,
+                       {"host": "x", "repo": "x", "archive_dir": "x", "container_dir": "x"}, None)
+        w.board_options = {"master": ("h", "ip"), "slave": ("h", "ip"), "daq_server": "localhost", "receivers": []}
+        w._board_ops = lambda board, *ops: [{"0x0420": 0}]
+        w._show_board_status = lambda status, t: None
+        self.addCleanup(w.close)
+        return w
+
+    def test_pasted_mask_with_invisible_characters_is_read(self):
+        w = self.window()
+        w.board_mask.setText("\u200b0x03f00000\u00a0 ")
+        self.assertEqual(w._board_mask_value(), 0x03F00000)
+        w.board_mask.setText("03f00000")
+        self.assertIsNone(w._board_mask_value())
+        fresh = MainWindow("tcp://127.0.0.1:1", "tcp://127.0.0.1:2", "stem/", 1.0, True, None, None)
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.board_mask.text(), "0")  # default since 2026-11-02: nothing always disabled, Auto mask discovers
+        self.assertEqual(fresh._board_mask_value(), 0)
+
+    def test_user_job_during_refresh_is_queued_then_run(self):
+        w = self.window()
+        ran = []
+        w.board_busy, w.board_busy_title = True, ""  # a silent refresh is running
+        w._board_job("Full bring-up", lambda log: ran.append(1))
+        self.assertIsNotNone(w.board_pending)
+        self.assertIn("queued: Full bring-up", w.board_log.toPlainText())
+        w.on_board_result({"kind": "done", "title": "", "ok": True, "status": {}, "t": 0})
+        self.assertIsNone(w.board_pending)
+        deadline = time.monotonic() + 2
+        while not ran and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(ran, [1])
+
+    def test_user_job_during_another_user_job_is_refused_visibly(self):
+        w = self.window()
+        w.board_busy, w.board_busy_title = True, "Align frames"
+        w._board_job("Full bring-up", lambda log: None)
+        self.assertIsNone(w.board_pending)
+        self.assertIn("not started: Full bring-up (busy with Align frames)", w.board_log.toPlainText())
+
+    def test_badge_follows_a_user_job(self):
+        w = self.window()
+        gate = threading.Event()
+        w._board_job("Full bring-up", lambda log: (log("ADC resync"), gate.wait(2)))
+        self.assertEqual(w.board_job_badge.text(), "FULL BRING-UP RUNNING")
+        deadline = time.monotonic() + 2
+        while "ADC resync" not in w.board_job_detail.text() and time.monotonic() < deadline:
+            self.app.processEvents(); time.sleep(0.01)
+        self.assertEqual(w.board_job_detail.text(), "ADC resync")
+        gate.set()
+        while w.board_busy and time.monotonic() < deadline + 2:
+            self.app.processEvents(); time.sleep(0.01)
+        self.assertTrue(w.board_job_badge.text().startswith("FULL BRING-UP DONE"))
+
+    def test_refresh_does_not_disable_buttons(self):
+        w = self.window()
+        for button in w.board_buttons:
+            button.setEnabled(True)
+        w._board_job("", lambda log: time.sleep(0.2))
+        self.assertTrue(all(button.isEnabled() for button in w.board_buttons))
+
+
+def link_rows(positions: dict[int, int], conf: float = 3.0, edges: dict | None = None) -> list[dict]:
+    return [
+        {"link": link, "pos": pos, "period": 2048 if link < 6 else 8192, "conf": conf,
+         "edge": (edges or {}).get(link, pos)}
+        for link, pos in positions.items()
+    ]
+
+
+def all_but(*links: int) -> int:
+    return 0x3FFFFFFF & ~sum(1 << link for link in links)
+
+
+class AlignmentPlanTest(unittest.TestCase):
+    def test_power_cycle_case_uses_core_as_reference_for_zlp(self) -> None:
+        # 2026-10-30 after a power cycle: CORE ~+1690..+1703, ZLP reported mod 2048 (-355 == +1693)
+        positions = {0: -355, 3: -350, 6: 1696, 7: 1690, 16: 1702, 29: 1702}
+        plan = plan_alignment(link_rows(positions), [0] * 30, all_but(*positions))
+        self.assertEqual(plan["problems"], [])
+        self.assertFalse(plan["aligned"])
+        self.assertEqual(plan["offsets"][0], 1693)
+        self.assertEqual(plan["coarse"], 1690)
+        self.assertEqual([plan["deskew"][link] for link in positions], [3, 8, 6, 0, 12, 12])
+
+    def test_current_deskew_counts_and_aligned_board_is_reported(self) -> None:
+        deskew = [0] * 30
+        deskew[7] = 5
+        plan = plan_alignment(link_rows({6: 0, 7: 1, 8: -1}), deskew, all_but(6, 7, 8))
+        self.assertTrue(plan["aligned"])
+        self.assertEqual(plan["coarse"], 8191)  # minimum intrinsic -1: drop 8191 = move 1 later
+        self.assertEqual(plan["deskew"][6:9], [1, 7, 0])
+
+    def test_unreliable_or_missing_links_are_reported(self) -> None:
+        rows = link_rows({6: 4, 7: 9}, conf=1.2, edges={6: 4, 7: 40})
+        plan = plan_alignment(rows, [0] * 30, all_but(6, 7, 8))
+        self.assertIn("l8 enabled but no data", plan["problems"])
+        self.assertTrue(any(p.startswith("l7 unreliable") for p in plan["problems"]))
+        self.assertFalse(any(p.startswith("l6") for p in plan["problems"]))
+
+    def test_wrap_around_frame_edge(self) -> None:
+        plan = plan_alignment(link_rows({6: 4095, 7: -4095}), [0] * 30, all_but(6, 7))
+        self.assertEqual(plan["problems"], [])
+        self.assertEqual(sorted(plan["offsets"].values()), [4095, 4097])
+        self.assertEqual(plan["deskew"][6:8], [0, 2])
+
+    def test_deskew_range_is_checked(self) -> None:
+        plan = plan_alignment(link_rows({6: 0, 7: 100}), [0] * 30, all_but(6, 7))
+        self.assertTrue(any("deskew above 63" in p for p in plan["problems"]))
 
 
 if __name__ == "__main__":

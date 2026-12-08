@@ -1,0 +1,6 @@
+echo "=== host"; hostname; uname -a
+echo "=== where the power-up scripts live"; which start.sh sensor_adc_config.sh stop.sh dsh
+for f in $(which start.sh sensor_adc_config.sh stop.sh 2>/dev/null); do echo "=== $f"; cat "$f"; done
+echo "=== any line mentioning gain in the head scripts"; grep -n -i gain $(dirname $(which start.sh 2>/dev/null)) 2>/dev/null | head -40; grep -rn -i gain /root/*.sh /usr/local/bin/*.sh 2>/dev/null | head -40
+echo "=== dsh help text (read-only)"; dsh help 2>&1 | head -80
+echo "=== done"
