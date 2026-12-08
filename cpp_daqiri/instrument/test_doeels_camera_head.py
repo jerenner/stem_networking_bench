@@ -5,15 +5,15 @@ import unittest
 
 import doeels_camera_head as d
 
-# The 46 lines the legacy server sent for `powerupcamera_nosync` on 2026-10-30 11:07 (from its log).
+# The 46 lines the legacy server sent (+ card 5 offset and the 2026-12-08 offsets) for `powerupcamera_nosync` on 2026-10-30 11:07 (from its log).
 LEGACY_POWER_UP = (
     ["start.sh", "dsh tec stop", "dsh tec shutdown disable", "dsh sensormon off"]
     + ["dsh sensor dac " + b for b in (
         "avdd 2.5", "vddp 1.8", "vddr 1.8", "vguard 0", "biasn 0.40", "biasp 0.20", "n3buf 4.0",
         "osbuf 0.40", "dvdd18 2.5", "dvdd33 3.3", "dvdd2 2.5", "lvdsbias 0.1")]
     + ["dsh bias adc volts", "dsh sensor phase sync 0"]
-    + [f"dsh adc offs {c} {v} {o} {o}" for c, o in ((1, "1.150"), (2, "1.150"), (3, "1.150"), (4, "1.200"))
-       for v in range(1, 7)]
+    + [f"dsh adc offs {c} {v} 1.150 1.150" for c in (1, 2, 3, 4) for v in range(1, 7)]  # card 4 was 1.200 (legacy) until 12-08
+    + ["dsh adc offs 5 all 1.300 1.300"]  # card 5 (ZLP pinned at -2048 without it), user 2026-12-08
     + ["sensor_adc_config.sh", "dsh adc phase all all -9000.0",
        "dsh adc write all all 0x04 0x0000", "dsh adc write all all 0x02 0x0000"]
 )
@@ -78,7 +78,7 @@ class PlanTest(unittest.TestCase):
 
     def test_settings_are_range_checked(self):
         for bad in (dict(sampling_phase=9500), dict(adc_offset_card=(1, 1, 1)),
-                    dict(adc_offset_card=(1, 1, 1, 3)), dict(align_wait_s=0),
+                    dict(adc_offset_card=(1, 1, 1, 1)), dict(adc_offset_card=(1, 1, 1, 1, 3)), dict(align_wait_s=0),
                     dict(biases=(("avdd", "9"),)), dict(biases=(("avdd", "2.5; reboot"),))):
             with self.assertRaises(ValueError):
                 d.plan_power_up(d.Settings(**bad))

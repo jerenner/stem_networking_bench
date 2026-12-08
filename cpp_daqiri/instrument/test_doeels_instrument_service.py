@@ -82,7 +82,7 @@ class OperationTest(unittest.TestCase):
         self.assertEqual(self.camera.lines, [s.line for s in head.plan_power_up(head.Settings())])
         self.assertEqual(state["operation"]["state"], "completed")
         self.assertEqual(state["camera"]["power_state"], "configured_unsynced")
-        self.assertEqual(len(state["operation"]["steps"]), 47)
+        self.assertEqual(len(state["operation"]["steps"]), 48)  # + card 5 ADC offset (2026-12-08)
         self.assertEqual(self.camera.lines[-1], "dsh gain 0 0 0 0 0 0")
         gain = state["camera"]["zlp_gain"]
         self.assertEqual((gain["words"], gain["source"], gain["ok"], gain["read_back"]), ([0] * 6, "power_up", True, False))

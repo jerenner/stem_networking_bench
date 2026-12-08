@@ -24,6 +24,8 @@ Conventions:
 - `igx_update_instrument.bat`: copies the instrument service files into the bench
   folder mounted by the supervisor container (backups `*.bak_gain`); restart the
   container afterwards.
+- `zlp_raw_check.bat`: read-only, ZLP (cols 0-767) vs CORE statistics of the newest raw
+  bursts (zero / rail shares, noise, per 32-column group) and of the newest dark.
 - `rx_zero_prefix.bat`: read-only, length of the all-zero block at the start of each
   bucket of the newest bursts (the 2^24-sample rx0 prefix seen before 2026-12-08).
 

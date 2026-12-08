@@ -46,6 +46,13 @@ offline only.
   `instrument.doeels.settings.zlp_gain_words`. Shared helpers in `scripts/zlp_gain.py`.
   Take dark (Qt and DM) stores the gain last sent in `dark_meta.context.zlp_gain`; `receiver_ops.dark_mismatches`
   warns when the gain last sent differs from the dark's (no warning when either side is unknown).
+- ADC offsets (2026-12-08): the camera head has FIVE ADC cards. The power-up now sets cards 1-4 to 1.150 V
+  (`adc offs <card> <dev 1-6> 1.150 1.150`; card 4 was 1.200 V from the legacy CameraHead.cxx) and card 5 to
+  1.300 V (`adc offs 5 all 1.300 1.300`). Card 5 was previously left at start.sh's 0.57 V, which pinned the ZLP
+  pixels at -2048 in the raw data. YAML override `instrument.doeels.settings.adc_offset_card` needs 5 values.
+- Known camera-head firmware limit (2026-12-08): the ZLP gain applies only to the BOTTOM half of the sensor; the
+  top half (mostly read by the master HTG board) is always clocked at HIGH gain, whatever is chosen. The 192 ZLP
+  columns are semi-columns (top and bottom) and the camera software/firmware sets only one half.
 - Take dark (timestamped archive + `index.jsonl`), Load archived dark, dark mismatch warnings.
 - Acquisition modes (`scripts/acquisition_modes.py`): raw bursts / processed bursts / live only /
   dark acquisition, one confirm dialog, chained runtime requests.

@@ -31,5 +31,7 @@ for f in doeels_instrument_service.py doeels_camera_head.py; do
 done
 grep -c "camera.set_gain" "$DEST/doeels_instrument_service.py" | sed 's/^/camera.set_gain mentions in the service: /'
 grep -n "zlp_gain_words" "$SRC"/cpp_daqiri/*.yaml ~/claude_work/doeels_supervisor.yaml 2>/dev/null | grep -v -i password || echo "no zlp_gain_words in the YAML -> power-up default all 0 (HIGH)"
+grep -n "adc_offset_card" "$SRC"/cpp_daqiri/*.yaml ~/claude_work/doeels_supervisor.yaml 2>/dev/null | grep -v -i password && echo "!! the YAML overrides adc_offset_card: it now needs 5 values (cards 1-5), tell Claude before restarting" || echo "no adc_offset_card in the YAML -> power-up default cards 1-4 1.150 V, card 5 1.300 V"
+grep -n "adc offs" "$DEST/doeels_camera_head.py" | head -3
 echo "NEXT: restart the supervisor (rx_stop_igxdaq2.bat, then rx_start_igxdaq2.bat) to run the new service."
 echo "ROLLBACK: cp $DEST/<file>.bak_gain $DEST/<file> for both files, then restart the supervisor."

@@ -62,6 +62,9 @@ def zlp_gain_line(words) -> str:
     return "gain " + " ".join("0" if w == 0 else "0x%08X" % w for w in zlp_gain_words(words))
 
 
+ADC_CARDS = 5  # ADC cards in the camera head (user 2026-12-08)
+
+
 @dataclass
 class Settings:
     """DoEELS operating point (CameraHead.cxx defaults; biases from setup_doeels_script.sh, 2026-09-16)."""
@@ -74,13 +77,18 @@ class Settings:
     )
     disable_tec_protection: bool = True  # no TEC (external chiller); OT fold-back clears only by hard power cycle
     sampling_phase: float = 0.0  # `sensor phase sync`, -9482..9408
-    adc_offset_card: tuple[float, float, float, float] = (1.15, 1.15, 1.15, 1.20)  # `adc offs <card> <dev>`
+    # `adc offs <card> <dev> v v`, cards 1..5. User 2026-12-08: there are FIVE ADC cards; cards 1-4 at 1.150 V and card 5 at
+    # 1.300 V (card 5 was never set by the power-up, only by start.sh's `adc offs all all 0.57 0.57`, which left the ZLP pinned
+    # at -2048). Card 4 was 1.200 V (legacy CameraHead.cxx) until 2026-12-08.
+    adc_offset_card: tuple[float, ...] = (1.15, 1.15, 1.15, 1.15, 1.30)
     adc_phase_ps: float = -9000.0  # `adc phase all all`, after sensor_adc_config.sh
     align_wait_s: float = 30.0  # ADC resync: alignment pattern on (8 s left some HTG-940 tiles unsynced)
     # ZLP channel gain inside the DoEELS chip (before the ADCs), sent at every power-up; YAML may give a list
     zlp_gain_words: tuple[int, ...] = ZLP_GAIN_HIGH
 
     def __post_init__(self) -> None:
+        if isinstance(self.adc_offset_card, list):
+            self.adc_offset_card = tuple(self.adc_offset_card)
         if isinstance(self.zlp_gain_words, list):
             self.zlp_gain_words = tuple(self.zlp_gain_words)
 
@@ -93,8 +101,8 @@ class Settings:
                 raise ValueError(f"bias {name}={value} outside 0..5 V")
         if not -9482 <= self.sampling_phase <= 9408:
             raise ValueError("sampling phase must be in -9482..9408")
-        if len(self.adc_offset_card) != 4 or not all(0.0 <= v <= 2.0 for v in self.adc_offset_card):
-            raise ValueError("adc_offset_card needs 4 values in 0..2")
+        if len(self.adc_offset_card) != ADC_CARDS or not all(0.0 <= v <= 2.0 for v in self.adc_offset_card):
+            raise ValueError(f"adc_offset_card needs {ADC_CARDS} values (cards 1..{ADC_CARDS}) in 0..2 V")
         if not -20000 <= self.adc_phase_ps <= 20000:
             raise ValueError("adc_phase_ps outside -20000..20000")
         if not 1 <= self.align_wait_s <= 300:
@@ -125,10 +133,10 @@ def plan_power_up(s: Settings) -> list[Step]:
         dsh("read biases", "bias adc volts", check=False),
         dsh(f"sampling phase {s.sampling_phase:g}", f"sensor phase sync {s.sampling_phase:g}"),
     ]
-    for card in range(4):  # ApplyPerCardADCOffsets
-        v = s.adc_offset_card[card]
-        steps += [dsh(f"ADC offset card {card + 1} dev {dev}", f"adc offs {card + 1} {dev} {v:.3f} {v:.3f}")
-                  for dev in range(1, 7)]
+    for card in range(1, ADC_CARDS + 1):  # ApplyPerCardADCOffsets (legacy: cards 1-4 per device), plus card 5
+        v = s.adc_offset_card[card - 1]
+        devices = range(1, 7) if card <= 4 else ("all",)  # card 5: device count not known here -> `all`, as start.sh does
+        steps += [dsh(f"ADC offset card {card} dev {dev}", f"adc offs {card} {dev} {v:.3f} {v:.3f}") for dev in devices]
     steps += [
         Step("sensor_adc_config.sh", "sensor_adc_config.sh", check=False),
         # one ADC card's register read-back is broken: it prints "Error: update board N, register R(-2)" and
