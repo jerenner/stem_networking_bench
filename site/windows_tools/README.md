@@ -1,7 +1,7 @@
 # Windows/PC operator tools (snapshot)
 
 Snapshot of the double-click tools used at the DoEELS site from the DM/Gatan PC
-(Windows Server 2019) between 2026-11-04 and 2026-11-24. The live working copy is
+(Windows Server 2019) between 2026-11-04 and 2026-12-08. The live working copy is
 kept outside this repository (`mac_handoff_20261102/windows_tools` on the
 developer's Mac) and is delivered to the PC through Google Drive together with the
 repository (`deploy.sh push`, then `update_from_drive.bat` on the PC).
@@ -18,7 +18,14 @@ Conventions:
 - Receiver image life cycle on igx-daq2 (offline build, no internet there):
   `igx_<tag>_stage.bat` -> `igx_<tag>_build.bat` -> `rx_stop_igxdaq2.bat` ->
   `igx_deploy_<tag>.bat` -> `rx_start_igxdaq2.bat`; rollback `igx_rollback_<tag>.bat`.
-  Tags in order: cumulative, bpf, bpfc, bcnt, blrfix, remap (deployed 2026-11-12).
+  Tags in order: cumulative, bpf, bpfc, bcnt, blrfix, remap (2026-11-12), nofilter
+  (deployed 2026-12-08: software BitError filter removed; rollback -> remap). The bpf/bpfc
+  tools were retired with the filter and are no longer here.
+- `igx_update_instrument.bat`: copies the instrument service files into the bench
+  folder mounted by the supervisor container (backups `*.bak_gain`); restart the
+  container afterwards.
+- `rx_zero_prefix.bat`: read-only, length of the all-zero block at the start of each
+  bucket of the newest bursts (the 2^24-sample rx0 prefix seen before 2026-12-08).
 
 Firmware bitstreams that were in the working folder are not included.
 Many tools hardcode the site hosts (igx-daq2 = 192.168.111.12, camera head

@@ -1,4 +1,4 @@
-# DoEELS site changes (LBNL, 2026-10-29 .. 2026-11-24)
+# DoEELS site changes (LBNL, 2026-10-29 .. 2026-12-08)
 
 This branch is the code that runs the DoEELS camera at the installation site (HTG-940
 "TLBBTC" firmware, master board only since 2026-11-08, receiver on igx-daq2).
@@ -12,7 +12,7 @@ Each item below names the main files; `git log --reverse e9eed50..` has the deta
 "Deployed" means running at the site; "untested" means written and unit-tested
 offline only.
 
-## Receiver (`cpp_daqiri/rx`, `common`) - deployed as image `stem_daqiri:remap` on igx-daq2
+## Receiver (`cpp_daqiri/rx`, `common`) - deployed as image `stem_daqiri:nofilter` on igx-daq2 (2026-12-08)
 
 | Feature | Files | Status |
 |---|---|---|
@@ -38,7 +38,7 @@ offline only.
   ADC resync, auto mask, receiver tile sync, Align frames, Take dark afterwards),
   Master-only mode, status badges.
 - Camera control through the instrument service (power up/down, ADC resync, abort).
-- ZLP gain (2026-12-07, not yet deployed): power-up now ends with `dsh gain 0 0 0 0 0 0` (HIGH, the legacy
+- ZLP gain (2026-12-07, deployed 2026-12-08): power-up now ends with `dsh gain 0 0 0 0 0 0` (HIGH, the legacy
   setup_doeels_script.sh operating point; before this the python power-up sent no gain). New instrument operation
   `camera.set_gain {"words": [6 x 0..0xFFFFFFFF]}` (the only operation with a parameter, checked by the service),
   state `camera.zlp_gain` = last words SENT (the camera is not read back). Controls in the Qt Camera tab and the
@@ -80,8 +80,12 @@ tab, camera gain words. 93 tests: see `dm_ext/test_dm_*.py`. VM helpers in `dm_e
   JESD receiver. Fixed in the firmware (`ENABLE_CHAR_REPLACE => 1`). The software workaround that
   was here from 2026-11-07 (a bad-pixel filter with stage `raw_filtered`, set_runtime
   `bad_pixel_filter`, mask files) has been removed from the receiver, GUIs, DM and scripts
-  (2026-12-07, branch `claude/no-bitError-filter`). A `bad_pixel_filter` block left in a YAML is ignored;
+  (2026-12-07; deployed 2026-12-08 after the char-replace firmware i2n gave 2-3 single-frame
+  events per 128 frames on a beam-off raw burst, none on multiples of 128). A `bad_pixel_filter` block left in a YAML is ignored;
   `raw_filtered` is no longer a stage. Darks built from filtered bursts are flagged: take a new dark.
+- Bursts written before 2026-12-08 on receiver 0 can start with a block of exactly 2^24 zero samples
+  (32 MiB; under the sensor remap 2^24 + 32, so the block is defined in native order). None in the
+  bursts taken on 2026-12-08 with the i2n firmware; cause not established.
 - Receiver 1 loses ~3.5 % of every bucket at the Arista egress queue of its port (Et47/1); not a
   receiver bug, not fixed. Zero-filled tiles then enter the cumulative as -dark.
 - The firmware 100G link stopped 21,836 s (6 h 04 min) after configuration; cause found in the
