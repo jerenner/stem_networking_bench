@@ -268,7 +268,7 @@ class CameraControlTest(unittest.TestCase):
     }
 
     def panel(self):
-        host = QtWidgets.QWidget()
+        host = InstrumentHost()  # the instrument tab also builds the slow-control page
         host.requests = []
         host.send_control = lambda tag, request: host.requests.append(request)
         host.panel = MainWindow._instrument_tab(host)  # keep the returned widget alive
