@@ -135,6 +135,7 @@ set(STEM_DAQIRI_HAVE_COMMON_LIB FALSE)
 if(STEM_DAQIRI_BUILD_TX OR STEM_DAQIRI_BUILD_RX)
   add_library(stem_daqiri_common STATIC
     common/stem_kernels.cu
+    common/stem_counting.cu
     common/stem_pacing.cpp
   )
   target_include_directories(stem_daqiri_common PUBLIC
@@ -172,6 +173,7 @@ if(STEM_DAQIRI_BUILD_RX)
     rx/stem_synthetic_source.cu
     rx/stem_synthetic_spectrum.cu
     rx/stem_aux_output.cpp
+    rx/stem_counted_output.cpp
     rx/stem_control_server.cpp
     rx/stem_lookback_tap.cpp
   )

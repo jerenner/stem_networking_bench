@@ -229,6 +229,17 @@ stay off unless asked for: keep `STEM_DAQIRI_ENABLE_LOOKBACK` defaulting to
 `lookback/cpp` is built with FMA contraction off so its results match the
 NumPy reference bit for bit; keep those flags.
 
+## Electron Counting
+
+`counting:` in a receiver config turns on GPU electron counting with HDF5
+output (`cpp_daqiri/common/stem_counting.*`, `cpp_daqiri/rx/stem_counted_output.*`,
+tools in `scripts/counting`). It is new and must stay off unless asked for: keep
+`counting.enabled` defaulting to `false` and add no `counting:` block with
+`enabled: true` under `cpp_daqiri/configs/`. The `local_max` method and the
+`stempy` file format must stay identical to stempy; run
+`cpp_daqiri/tests/test_counting.py` (with stempy installed) after changing them.
+New HDF5 code in the receiver has to take `stem::hdf5_mutex()`.
+
 ## Conventions
 
 - Do not revert unrelated user changes in this shared workspace.

@@ -18,6 +18,8 @@ canonical CPU/NumPy reproduction of the `PyTorchProcessorOp` correction chain.
 ## Directory Roles
 
 - `conversion/`: raw data conversion tools, especially DM4 to uncompressed HDF5.
+- `counting/`: thresholds, start/stop control, and conversion to stempy files
+  for the electron counting built into `stem_daqiri_rx`.
 - `dark/`: dark-frame creation and dark-frame quality-control plotting.
 - `offline/`: HDF5 replay-style processing and processed-frame plotting.
 - `studies/`: manifest-driven studies that combine multiple files/currents and

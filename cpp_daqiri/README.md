@@ -121,6 +121,16 @@ The synthetic source also has a third payload pattern for testing it,
 `payload_pattern: spectrum` with a `synthetic.spectrum` block: simulated
 detector spectra with scripted changes, written into the packets on the GPU.
 
+## Electron counting and counted files (optional, off by default)
+
+`stem_daqiri_rx` can count electrons in every frame on the GPU (stempy's
+local-maximum rule or two thresholds) and write only the hits to HDF5, either
+as a flat event list or as a file that stempy opens directly. It needs an HDF5
+build and a `counting:` block with `enabled: true`; no config in `configs/` has
+one. Without it the frame path has one extra flag check. Configuration, file
+formats, and tools are described in
+[`../scripts/counting/`](../scripts/counting/README.md).
+
 ## RX-Only Production
 
 Config: `configs/stem_rx_igx_production.yaml`
@@ -551,8 +561,9 @@ Supported stages are:
 | `corrected` | `float32` | Dark + BLR + valid-pixel and dynamic masks |
 | `thresholded` | `float32` | Corrected analog values above the configured positive regional threshold; all others zero |
 
-`counted` is reserved for the future STEMPy-style local-maximum event counter
-and is rejected rather than being silently approximated by thresholding.
+`counted` is reserved as a stage name and is rejected here rather than being
+silently approximated by thresholding. Counted data has its own output, see
+"Electron counting and counted files".
 
 Burst buffers are allocated before DAQIRI starts, avoiding runtime allocation
 on the packet path. This is intentionally memory intensive: one 128-frame
@@ -1372,6 +1383,9 @@ a live 100 Gb/s stream and therefore is not a receiver keep-up test.
 | `rx/stem_synthetic_source.{cu,h}` | GPU packet-pool generation and assembled-frame validation |
 | `rx/stem_synthetic_spectrum.{cu,h}` | synthetic `spectrum` payload: simulated spectra with scripted changes |
 | `rx/stem_lookback_tap.{cpp,h}` | optional look-back recorder tap (`STEM_DAQIRI_ENABLE_LOOKBACK`, `lookback:` block); recorder in `../lookback/cpp` |
+| `common/stem_counting.{cu,h}` | electron counting kernels: hits per frame as pixel indices |
+| `rx/stem_counted_output.{cpp,h}` | optional counted output (`counting:` block): event-list and stempy HDF5 files |
+| `rx/stem_hdf5_lock.h` | one lock for all HDF5 calls of the receiver |
 | `rx/stem_aux_output.{cpp,h}` | controlled burst and latest-only PUB outputs |
 | `rx/stem_control_server.{cpp,h}` | JSON-over-ZeroMQ REP control transport |
 | `gui/stem_daq_gui.py` | PySide6 live viewer and DAQ controller |

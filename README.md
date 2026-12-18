@@ -89,6 +89,11 @@ An optional triggered look-back recorder for `stem_daqiri_rx` lives in
 (`STEM_DAQIRI_ENABLE_LOOKBACK=OFF`) and in every shipped config; see
 [`cpp_daqiri/README.md`](cpp_daqiri/README.md).
 
+Optional electron counting for 4D-STEM, with counted frames written to HDF5 as
+event lists or in stempy's format, is described in
+[`scripts/counting/`](scripts/counting/README.md). It is off in every shipped
+config.
+
 ## DAQIRI Quick Start
 
 Build daqiri's base image once on the target machine, then build the STEM

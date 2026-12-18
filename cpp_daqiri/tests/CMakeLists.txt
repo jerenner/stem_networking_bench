@@ -49,6 +49,17 @@ if(Python3_Interpreter_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_sample_kernels.py)
 endif()
 
+if(Python3_Interpreter_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  # Needs numpy, h5py and the HDF5 C library; also compares with stempy if it is installed.
+  execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy, h5py"
+                  RESULT_VARIABLE STEM_COUNTING_TEST_IMPORTS OUTPUT_QUIET ERROR_QUIET)
+  if(STEM_COUNTING_TEST_IMPORTS EQUAL 0)
+    add_test(NAME electron_counting_cpu_emulation
+      COMMAND ${CMAKE_COMMAND} -E env "CXX=${CMAKE_CXX_COMPILER}"
+              ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_counting.py)
+  endif()
+endif()
+
 add_executable(test_capture_counter test_capture_counter.cpp)
 target_compile_features(test_capture_counter PRIVATE cxx_std_17)
 add_test(NAME burst_capture_counter COMMAND test_capture_counter)

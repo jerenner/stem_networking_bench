@@ -52,6 +52,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <set>
 #include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
@@ -69,7 +70,9 @@
 #include "stem_arrival_order.h"
 #include "stem_aux_output.h"
 #include "stem_control_server.h"
+#include "stem_counted_output.h"
 #include "stem_fpga_tiles.h"
+#include "stem_hdf5_lock.h"
 #include "stem_kernels.h"
 #include "stem_lookback_tap.h"
 #include "stem_packet.h"
@@ -456,6 +459,51 @@ stem::LookbackTapConfig parse_lookback_cfg(const YAML::Node& root) {
   return cfg;
 }
 
+// Settings of the `counting` block that can also change at run time.
+void apply_counting_node(stem::CountedOutputRuntime& value, const YAML::Node& node) {
+  auto& threshold = value.thresholds;
+  threshold.method = stem::parse_counting_method(
+      node["method"].as<std::string>(stem::counting_method_name(threshold.method)));
+  threshold.low = node["low"].as<double>(threshold.low);
+  threshold.high = node["high"].as<double>(threshold.high);
+  threshold.zlp_low = node["zlp_low"].as<double>(threshold.zlp_low);
+  threshold.zlp_high = node["zlp_high"].as<double>(threshold.zlp_high);
+  threshold.excluded_edge_rows =
+      node["excluded_edge_rows"].as<uint32_t>(threshold.excluded_edge_rows);
+  value.format = stem::parse_counted_format(
+      node["format"].as<std::string>(stem::counted_format_name(value.format)));
+  value.filepath_template =
+      node["filepath_template"].as<std::string>(value.filepath_template);
+  value.max_frames = node["max_frames"].as<uint64_t>(value.max_frames);
+  if (node["scan_shape"]) {
+    const auto shape = node["scan_shape"].as<std::vector<uint32_t>>();
+    if (!shape.empty() && shape.size() != 2) {
+      throw std::runtime_error("counting.scan_shape must be [rows, columns] or []");
+    }
+    value.scan_rows = shape.empty() ? 0 : shape[0];
+    value.scan_columns = shape.empty() ? 0 : shape[1];
+  }
+  value.frames_per_position =
+      node["frames_per_position"].as<uint32_t>(value.frames_per_position);
+}
+
+stem::CountedOutputConfig parse_counting_cfg(const YAML::Node& root) {
+  stem::CountedOutputConfig cfg;
+  if (!root["counting"]) { return cfg; }
+  const auto node = root["counting"];
+  cfg.enabled = node["enabled"].as<bool>(cfg.enabled);
+  cfg.start_recording = node["start_recording"].as<bool>(cfg.start_recording);
+  cfg.max_events_per_frame =
+      node["max_events_per_frame"].as<uint32_t>(cfg.max_events_per_frame);
+  cfg.buffers_per_receiver =
+      node["buffers_per_receiver"].as<uint32_t>(cfg.buffers_per_receiver);
+  cfg.host_buffer_mb = node["host_buffer_mb"].as<uint32_t>(cfg.host_buffer_mb);
+  cfg.capture_counter_file =
+      node["capture_counter_file"].as<std::string>(cfg.capture_counter_file);
+  apply_counting_node(cfg.runtime, node);
+  return cfg;
+}
+
 stem::ControlServerConfig parse_control_cfg(const YAML::Node& root) {
   stem::ControlServerConfig cfg;
   if (!root["control"]) { return cfg; }
@@ -529,6 +577,28 @@ void validate_auxiliary_outputs(
     validate_processing_stage(thinned.stage, processor, thinned.threshold,
                               "thinned_stream");
   }
+}
+
+void validate_counting(const stem::CountedOutputConfig& counting, const WriterConfig& writer) {
+  if (counting.enabled && !writer.noop) {
+    throw std::runtime_error("the continuous writer and counting cannot both be enabled; set "
+                             "writer.noop=true");
+  }
+}
+
+void print_counting_summary(const stem::CountedOutputState& counting) {
+  if (!counting.capability_enabled) { return; }
+  std::printf("  counted files    : %lu written, %lu errors (last: %s)\n",
+              static_cast<unsigned long>(counting.files_written),
+              static_cast<unsigned long>(counting.errors), counting.current_file.c_str());
+  std::printf("  counted frames   : %lu frames, %lu events in the last recording\n",
+              static_cast<unsigned long>(counting.frames),
+              static_cast<unsigned long>(counting.events));
+  std::printf("  counted losses   : %lu buckets dropped, %lu frames overflowed, %lu incomplete "
+              "buckets\n",
+              static_cast<unsigned long>(counting.buckets_dropped),
+              static_cast<unsigned long>(counting.frames_overflowed),
+              static_cast<unsigned long>(counting.incomplete_buckets));
 }
 
 void apply_stem_rx_node(StemRxConfig& cfg, const YAML::Node& rx) {
@@ -1264,7 +1334,8 @@ class FramePipeline {
                 uint32_t receiver_count,
                 stem::SampleType raw_input_type = stem::SampleType::kUint16,
                 stem::FrameRowFlips row_flips = {},
-                std::string active_remap_name = "none")
+                std::string active_remap_name = "none",
+                const stem::CountedOutputConfig& counting = {})
       : processor_(processor),
         height_(height),
         width_(width),
@@ -1275,7 +1346,9 @@ class FramePipeline {
         burst_writer_(burst_writer, height, width, frames_per_bucket,
                       receiver_count, raw_input_type),
         thinned_stream_(thinned_stream, height, width, frames_per_bucket,
-                        receiver_count) {
+                        receiver_count),
+        counted_output_(counting, height, width, frames_per_bucket,
+                        receiver_count, processor.blr_zlp_width) {
     if (height_ == 0 || width_ == 0) {
       throw std::runtime_error(
           "FramePipeline requires non-zero frame dimensions");
@@ -1560,7 +1633,10 @@ class FramePipeline {
         slot->output_frames = frames;
       }
       slot->output_type = stem::SampleType::kFloat32;
+      // Same frames as the `corrected` stage.
+      counted_output_.submit(slot->gpu_float, stem::SampleType::kFloat32, metadata, stream);
     } else {
+      counted_output_.submit(original_input, raw_input_type_, metadata, stream);
       slot->output_ptr = const_cast<void*>(original_input);
       slot->output_type = raw_input_type_;
       slot->output_rank = 3;
@@ -1581,11 +1657,12 @@ class FramePipeline {
     // A diagnostic viewer must never be able to fail acquisition. ZeroMQ
     // send failures remain visible in thinned-stream statistics, while only
     // durable-output failures affect the process exit status.
-    return sink_.errors() + burst_writer_.stats().errors;
+    return sink_.errors() + burst_writer_.stats().errors + counted_output_.state().errors;
   }
   void drain_auxiliary() {
     burst_writer_.drain();
     thinned_stream_.drain();
+    counted_output_.drain();
     if (lookback_) { lookback_->finish(); }
   }
   // The look-back recorder reads raw uint16 buckets and assumes one producer.
@@ -1595,6 +1672,8 @@ class FramePipeline {
     }
     lookback_ = std::move(tap);
   }
+  stem::CountedOutput& counted_output() { return counted_output_; }
+  stem::CountedOutputState counting_state() const { return counted_output_.state(); }
   stem::BurstWriterStats burst_stats() const { return burst_writer_.stats(); }
   stem::ThinnedStreamStats thinned_stats() const {
     return thinned_stream_.stats();
@@ -1675,6 +1754,7 @@ class FramePipeline {
     H5::Exception::dontPrint();
     Hdf5FrameData dark;
     try {
+      std::lock_guard<std::mutex> hdf5(stem::hdf5_mutex());
       dark = read_single_frame_float_dataset(path, dataset);
     } catch (const H5::Exception& e) {
       throw std::runtime_error(std::string("cannot read the dark frame ") + path + ":" + dataset + ": " + e.getCDetailMsg());
@@ -1706,6 +1786,7 @@ class FramePipeline {
 #ifdef STEM_DAQIRI_HAVE_HDF5
     std::string dark_map;
     try {
+      std::lock_guard<std::mutex> hdf5(stem::hdf5_mutex());
       H5::H5File file(path, H5F_ACC_RDONLY);
       H5::DataSet ds = file.openDataSet(normalize_hdf5_dataset_path(dataset));
       if (ds.attrExists("dark_meta_json")) {
@@ -1845,6 +1926,7 @@ class FramePipeline {
   AsyncFrameSink sink_;
   stem::BurstWriter burst_writer_;
   stem::ThinnedStreamPublisher thinned_stream_;
+  stem::CountedOutput counted_output_;
   std::unique_ptr<stem::LookbackTap> lookback_;
 };
 
@@ -2005,6 +2087,10 @@ class RuntimeController {
         throw std::runtime_error(
             "dark/BLR settings cannot change while the burst writer is armed or writing (a capture would mix settings): disarm it first");
       }
+      if (changes_dark_or_flags && pipeline_->counting_state().recording) {
+        throw std::runtime_error(
+            "dark/BLR settings cannot change during a counted recording: stop it first");
+      }
       const auto target_stage = [&](const char* key, stem::ProcessingStage current) {
         return request[key] && request[key]["processing_stage"]
                    ? stem::parse_processing_stage(request[key]["processing_stage"].as<std::string>())
@@ -2159,7 +2245,44 @@ class RuntimeController {
       effective_root_["burst_writer"]["start_armed"] = updated.armed;
       pending_root_["burst_writer"]["start_armed"] = updated.armed;
     }
+    if (request["counting"]) { apply_counting_request(request["counting"]); }
     if (deferred_processor_apply) { deferred_processor_apply(); }
+  }
+
+  // {"counting": {"action": "start" | "stop", "low": 22, "high": 400, ...}}. Settings change only while
+  // nothing is being recorded or written; a request with settings and "start" applies the settings first.
+  // Whether it is recording is never saved: a restarted receiver does not start recording by itself.
+  void apply_counting_request(const YAML::Node& node) {
+    auto& counting = pipeline_->counted_output();
+    const std::string action = node["action"].as<std::string>(std::string());
+    if (!action.empty() && action != "start" && action != "stop") {
+      throw std::runtime_error("counting action must be start or stop");
+    }
+    if (node.size() > (node["action"] ? 1u : 0u)) {
+      static const std::set<std::string> known = {
+          "action", "method", "low", "high", "zlp_low", "zlp_high", "excluded_edge_rows", "format",
+          "filepath_template", "max_frames", "scan_shape", "frames_per_position"};
+      for (const auto& entry : node) {
+        const std::string key = entry.first.as<std::string>();
+        if (known.count(key) == 0) {
+          throw std::runtime_error("counting." + key + " cannot change at run time");
+        }
+      }
+      auto value = counting.state().config;
+      apply_counting_node(value, node);
+      counting.configure(value);
+      for (auto* root : {&effective_root_, &pending_root_}) {
+        for (const auto& entry : node) {
+          const std::string key = entry.first.as<std::string>();
+          if (key != "action") { (*root)["counting"][key] = YAML::Clone(entry.second); }
+        }
+      }
+    }
+    if (action == "start") { counting.start(); }
+    if (action == "stop") { counting.stop(); }
+    for (auto* root : {&effective_root_, &pending_root_}) {
+      if ((*root)["counting"]) { (*root)["counting"]["start_recording"] = false; }
+    }
   }
 
   static void write_thinned_runtime(YAML::Node root,
@@ -2207,8 +2330,10 @@ class RuntimeController {
     validate_auxiliary_outputs(receiver_configs.front().processor,
                                receiver_configs.front().writer, burst,
                                thinned);
+    const auto counting = parse_counting_cfg(pending_root_);
+    validate_counting(counting, receiver_configs.front().writer);
     for (const auto& receiver : receiver_configs) {
-      if ((burst.enabled || thinned.enabled) &&
+      if ((burst.enabled || thinned.enabled || counting.enabled) &&
           receiver.frames_per_tensor !=
               receiver_configs.front().frames_per_tensor) {
         throw std::runtime_error(
@@ -2255,6 +2380,37 @@ class RuntimeController {
          << ",\"dark_path\":\"" << control_json_escape(s.dark_path) << "\""
          << ",\"dark_loaded_unix\":" << s.dark_loaded_unix
          << ",\"dark_remap_warning\":\"" << control_json_escape(s.dark_remap_warning) << "\"}";
+    return json.str();
+  }
+
+  std::string counting_state_json() const {
+    const auto s = pipeline_->counting_state();
+    const auto& t = s.config.thresholds;
+    std::ostringstream json;
+    json.precision(12);
+    json << "{\"capability_enabled\":" << (s.capability_enabled ? "true" : "false")
+         << ",\"recording\":" << (s.recording ? "true" : "false")
+         << ",\"busy\":" << (s.busy ? "true" : "false")
+         << ",\"method\":\"" << stem::counting_method_name(t.method) << "\""
+         << ",\"low\":" << t.low << ",\"high\":" << t.high
+         << ",\"zlp_low\":" << t.zlp_low << ",\"zlp_high\":" << t.zlp_high
+         << ",\"excluded_edge_rows\":" << t.excluded_edge_rows
+         << ",\"format\":\"" << stem::counted_format_name(s.config.format) << "\""
+         << ",\"filepath_template\":\"" << control_json_escape(s.config.filepath_template) << "\""
+         << ",\"max_frames\":" << s.config.max_frames
+         << ",\"scan_shape\":[";
+    if (s.config.scan_rows > 0) { json << s.config.scan_rows << "," << s.config.scan_columns; }
+    json << "],\"frames_per_position\":" << s.config.frames_per_position
+         << ",\"current_file\":\"" << control_json_escape(s.current_file) << "\""
+         << ",\"last_error\":\"" << control_json_escape(s.last_error) << "\""
+         << ",\"stats\":{\"frames\":" << s.frames << ",\"events\":" << s.events
+         << ",\"last_events_per_frame\":" << s.last_events_per_frame
+         << ",\"buckets_dropped\":" << s.buckets_dropped
+         << ",\"frames_overflowed\":" << s.frames_overflowed
+         << ",\"incomplete_buckets\":" << s.incomplete_buckets
+         << ",\"host_buffer_bytes\":" << s.host_buffer_bytes
+         << ",\"files_written\":" << s.files_written
+         << ",\"errors\":" << s.errors << "}}";
     return json.str();
   }
 
@@ -2340,6 +2496,7 @@ class RuntimeController {
          << ",\"dropped_no_buffer\":"
          << thinned_stats.products_dropped_no_buffer
          << ",\"send_errors\":" << thinned_stats.send_errors << "}}"
+         << ",\"counting\":" << counting_state_json()
          << ",\"processor_state\":" << processor_state_json()
          << ",\"sensor_remap\":" << stem::sensor_remap_description()
          << ",\"effective_config\":"
@@ -3734,6 +3891,8 @@ int run_hdf5_replay(const YAML::Node& root) {
   const stem::ThinnedStreamConfig thinned_stream =
       parse_thinned_stream_cfg(root);
   validate_auxiliary_outputs(processor, writer, burst_writer, thinned_stream);
+  const stem::CountedOutputConfig counting = parse_counting_cfg(root);
+  validate_counting(counting, writer);
 
   H5::Exception::dontPrint();
   H5::H5File file(replayer.filepath, H5F_ACC_RDONLY);
@@ -3775,7 +3934,7 @@ int run_hdf5_replay(const YAML::Node& root) {
   auto pipeline = std::make_shared<FramePipeline>(
       processor, writer, burst_writer, thinned_stream,
       static_cast<uint32_t>(dims[1]), static_cast<uint32_t>(dims[2]),
-      replayer.frames_per_tensor, 1, input_type, row_flips);
+      replayer.frames_per_tensor, 1, input_type, row_flips, "none", counting);
 
   cudaStream_t stream = nullptr;
   STEM_CUDA_TRY(cudaStreamCreate(&stream));
@@ -3829,7 +3988,10 @@ int run_hdf5_replay(const YAML::Node& root) {
     H5::DataSpace memspace(3, count);
     host_buffer.resize(static_cast<size_t>(batch_frames) *
                        static_cast<size_t>(frame_pixels) * element_bytes);
-    dataset.read(host_buffer.data(), memory_type, memspace, filespace);
+    {
+      std::lock_guard<std::mutex> hdf5(stem::hdf5_mutex());
+      dataset.read(host_buffer.data(), memory_type, memspace, filespace);
+    }
 
     OutputSlot* slot = acquire_replay_slot(slots);
     STEM_CUDA_TRY(cudaMemcpyAsync(dataset_float32
@@ -3903,6 +4065,7 @@ int run_hdf5_replay(const YAML::Node& root) {
                   thinned_stats.products_dropped_no_buffer),
               static_cast<unsigned long>(thinned_stats.products_coalesced),
               static_cast<unsigned long>(thinned_stats.send_errors));
+  print_counting_summary(pipeline->counting_state());
   return pipeline->errors() == 0 ? 0 : 1;
 #endif
 }
@@ -3940,16 +4103,18 @@ int main(int argc, char** argv) {
         parse_thinned_stream_cfg(root);
     const stem::ControlServerConfig control = parse_control_cfg(root);
     const stem::LookbackTapConfig lookback = parse_lookback_cfg(root);
+    const stem::CountedOutputConfig counting = parse_counting_cfg(root);
     validate_auxiliary_outputs(cfgs.front().processor, cfgs.front().writer,
                                burst_writer, thinned_stream);
+    validate_counting(counting, cfgs.front().writer);
     if (lookback.enabled && cfgs.size() != 1) {
       throw std::runtime_error("lookback currently supports exactly one receiver");
     }
-    if (burst_writer.enabled || thinned_stream.enabled) {
+    if (burst_writer.enabled || thinned_stream.enabled || counting.enabled) {
       for (const auto& cfg : cfgs) {
         if (cfg.frames_per_tensor != cfgs.front().frames_per_tensor) {
           throw std::runtime_error(
-              "burst/thinned outputs require the same frames_per_tensor for "
+              "burst/thinned/counted outputs require the same frames_per_tensor for "
               "all receivers");
         }
       }
@@ -3987,6 +4152,13 @@ int main(int argc, char** argv) {
                 << " representative_frame_index="
                 << thinned_stream.representative_frame_index << "\n";
     }
+    if (counting.enabled) {
+      const auto& t = counting.runtime.thresholds;
+      std::cout << "counting enabled method=" << stem::counting_method_name(t.method)
+                << " low=" << t.low << " high=" << t.high << " format="
+                << stem::counted_format_name(counting.runtime.format) << " start_recording="
+                << (counting.start_recording ? "true" : "false") << "\n";
+    }
     if (control.enabled) {
       std::cout << "control enabled endpoint=" << control.endpoint
                 << " runtime_config_path=" << control.runtime_config_path
@@ -3999,7 +4171,8 @@ int main(int argc, char** argv) {
         cfgs.front().frames_per_tensor, static_cast<uint32_t>(cfgs.size()),
         stem::decoded_sample_type(cfgs.front().sample_encoding),
         cfgs.front().frame_row_flips(),
-        cfgs.front().sensor_remap ? cfgs.front().sensor_remap->name : std::string("none"));
+        cfgs.front().sensor_remap ? cfgs.front().sensor_remap->name : std::string("none"),
+        counting);
     if (pipeline->errors() > 0) { return 1; }
     if (lookback.enabled) {
       pipeline->attach_lookback(std::make_unique<stem::LookbackTap>(
@@ -4067,6 +4240,7 @@ int main(int argc, char** argv) {
                     thinned_stats.products_dropped_no_buffer),
                 static_cast<unsigned long>(thinned_stats.products_coalesced),
                 static_cast<unsigned long>(thinned_stats.send_errors));
+    print_counting_summary(pipeline->counting_state());
 
     if (source == "network") {
       daqiri::print_stats();

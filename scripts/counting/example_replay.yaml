@@ -1,0 +1,49 @@
+%YAML 1.2
+---
+# Count a saved raw burst offline: stem_daqiri_rx example_replay.yaml
+source: "hdf5"
+
+replayer:
+  filepath: "/data/stem_burst_raw.h5"
+  dataset_name: "/frames"
+  # DAQIRI replay is finite; repeat:true is rejected.
+  repeat: false
+  start_frame: 0
+  frames_per_tensor: 128
+  count: 128
+
+processor:
+  noop: false
+  subtract_dark_frame: true
+  dark_frame_path: "/data/dark.h5"
+  dark_frame_dataset: "/processed"
+  apply_valid_pixel_mask: false
+  valid_pixel_mask_dataset: "/valid_pixel_mask"
+  apply_blr_correction: true
+  blr_rows: 30
+  blr_zlp_width: 0          # imaging frames: no zero-loss region
+  blr_zlp_group_columns: 4
+  blr_core_group_columns: 16
+  apply_dynamic_half_column_mask: false
+  dynamic_mask_median_window_pixels: 31
+  dynamic_mask_threshold_ratio: 1.0
+  dynamic_mask_threshold_offset: 500.0
+  dynamic_mask_excluded_edge_rows: 32
+  dynamic_mask_two_sided: true
+
+writer:
+  filepath: "/tmp/stem_replay_out.h5"
+  dataset_name: "/processed"
+  noop: true                 # the continuous writer cannot run together with counting
+  num_concurrent: 3
+
+counting:
+  enabled: true
+  start_recording: true
+  method: local_max
+  low: 22.0
+  high: 400.0
+  excluded_edge_rows: 32
+  format: events
+  filepath_template: "/data/stem_counted_{capture}.h5"
+  capture_counter_file: "/data/.stem_counted_counter"

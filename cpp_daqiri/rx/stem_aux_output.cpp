@@ -4,6 +4,7 @@
  */
 #include "stem_aux_output.h"
 #include "stem_capture_counter.h"
+#include "stem_hdf5_lock.h"
 
 #include <algorithm>
 #include <atomic>
@@ -446,6 +447,7 @@ struct BurstWriter::Impl {
 
 #ifdef STEM_DAQIRI_HAVE_HDF5
   void write_job(const Job& job) {
+    std::lock_guard<std::mutex> hdf5(hdf5_mutex());
     const std::string wanted_path = output_path(job);
     const std::string path = CaptureCounter::unique_path(wanted_path);
     if (path != wanted_path) {
