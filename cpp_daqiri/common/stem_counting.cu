@@ -59,8 +59,25 @@ __device__ __forceinline__ float counting_value(const InputT* frame, int32_t row
   return value > low && value < high ? value : 0.0f;
 }
 
-// Each thread handles 32 columns of one row and slides a 3 x 3 window along them, so a pixel is read
-// about three times instead of nine.
+// Is this pixel a hit? Most pixels fail the thresholds, and only the few that pass look at their
+// eight neighbours, so the search costs little more than plain thresholding on sparse frames.
+template <typename InputT>
+__device__ __forceinline__ bool counting_is_hit(const InputT* frame, int32_t row, int32_t column,
+                                                int32_t first_row, int32_t end_row, int32_t width,
+                                                CountingLimits limits) {
+  const float middle = counting_value(frame, row, column, first_row, end_row, width, limits);
+  if (!(middle > 0.0f)) { return false; }
+  if (!limits.local_max) { return true; }
+  for (int32_t r = row - 1; r <= row + 1; ++r) {
+    for (int32_t c = column - 1; c <= column + 1; ++c) {
+      if (r == row && c == column) { continue; }
+      if (!(middle > counting_value(frame, r, c, first_row, end_row, width, limits))) { return false; }
+    }
+  }
+  return true;
+}
+
+// Each thread handles 32 columns of one row: one word of the hit mask.
 template <typename InputT>
 __global__ void stem_count_mask_kernel(const InputT* input, uint32_t frames, uint32_t height,
                                        uint32_t width, CountingLimits limits, uint32_t* mask,
@@ -80,41 +97,9 @@ __global__ void stem_count_mask_kernel(const InputT* input, uint32_t frames, uin
     uint32_t bits = 0;
     if (row >= first_row && row < end_row) {
       const int32_t end_column = first_column + 32 < columns ? first_column + 32 : columns;
-      if (!limits.local_max) {
-        for (int32_t column = first_column; column < end_column; ++column) {
-          if (counting_value(frame, row, column, first_row, end_row, columns, limits) > 0.0f) {
-            bits |= 1u << (column - first_column);
-          }
-        }
-      } else {
-        // above_below: larger of the pixels above and below; middle: the pixel itself.
-        float left = -1.0f;  // largest of the three pixels one column to the left
-        float middle = 0.0f, above_below = 0.0f;
-        {
-          const int32_t c = first_column - 1;
-          const float a = counting_value(frame, row - 1, c, first_row, end_row, columns, limits);
-          const float m = counting_value(frame, row, c, first_row, end_row, columns, limits);
-          const float b = counting_value(frame, row + 1, c, first_row, end_row, columns, limits);
-          left = fmaxf(fmaxf(a, b), m);
-        }
-        {
-          const float a = counting_value(frame, row - 1, first_column, first_row, end_row, columns, limits);
-          middle = counting_value(frame, row, first_column, first_row, end_row, columns, limits);
-          const float b = counting_value(frame, row + 1, first_column, first_row, end_row, columns, limits);
-          above_below = fmaxf(a, b);
-        }
-        for (int32_t column = first_column; column < end_column; ++column) {
-          const int32_t c = column + 1;
-          const float a = counting_value(frame, row - 1, c, first_row, end_row, columns, limits);
-          const float m = counting_value(frame, row, c, first_row, end_row, columns, limits);
-          const float b = counting_value(frame, row + 1, c, first_row, end_row, columns, limits);
-          const float right = fmaxf(fmaxf(a, b), m);
-          if (middle > 0.0f && middle > left && middle > right && middle > above_below) {
-            bits |= 1u << (column - first_column);
-          }
-          left = fmaxf(above_below, middle);
-          middle = m;
-          above_below = fmaxf(a, b);
+      for (int32_t column = first_column; column < end_column; ++column) {
+        if (counting_is_hit(frame, row, column, first_row, end_row, columns, limits)) {
+          bits |= 1u << (column - first_column);
         }
       }
     }

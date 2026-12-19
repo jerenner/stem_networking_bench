@@ -103,7 +103,8 @@ uses stempy's formula (noise peak + 4 sigma, mean + 10 sigma) on a burst saved w
 ## Tests
 
 `cpp_daqiri/tests/test_counting.py` runs the real kernels and file writer on the CPU and compares them
-with NumPy and, if installed, with stempy. It does not test GPU speed or the nvcc build.
+with NumPy and, if installed, with stempy. It does not test GPU speed or the nvcc build; for those
+see the next section.
 
 ```bash
 HDF5_ROOT=/opt/homebrew python cpp_daqiri/tests/test_counting.py
@@ -111,3 +112,47 @@ HDF5_ROOT=/opt/homebrew python cpp_daqiri/tests/test_counting.py
 
 Under NumPy 2, `stempy.image.electron_count` of the stempy 3.4.2 wheel returns event lists in which every
 entry is the first event (arrays with stride 0). Files loaded with `load_electron_counts` are not affected.
+
+## Measured on a GPU
+
+One RTX 5060 Ti (16 GB), 19 Dec 2026, in the `stem_daqiri:synthetic-amd64` image (CUDA 13, sm_120).
+
+**Same result as the CPU build.** HDF5 replay of 128 frames of a measured DIFF burst (1024 x 960)
+gives files identical to the CPU build, dataset by dataset: `events` format (232,484 hits), `stempy`
+format, and with BLR and 32 excluded edge rows (205,023 hits).
+
+**Speed.** Synthetic packet source with single-pixel electrons at a flat rate
+(`payload_pattern: spectrum`), 1024 x 3840 frames, 16 frames per bucket, generator on the same GPU,
+recording to an NVMe disk. "Full" corrections are dark, valid-pixel mask, BLR and the dynamic
+half-column mask.
+
+| Corrections | Counting | Hits per frame | Maximum rate |
+|---|---|---|---|
+| full | off | - | 163 Gb/s |
+| full | `local_max` | 6,400 | 131 Gb/s |
+| full | `local_max` | 63,000 | 135 Gb/s |
+| full | `local_max` | 262,000 | 114 Gb/s |
+| dark only | off | - | 254 Gb/s |
+| dark only | `local_max` | 6,400 | 184 Gb/s |
+| dark only | `threshold` | 6,400 | 217 Gb/s |
+
+- Counting adds about 1.5 ms per 63 million pixels (`local_max`) or 0.7 ms (`threshold`).
+- 128-frame buckets (503 million pixels, the size of a 512-frame DIFF bucket) give the same rates.
+- At a paced 100 Gb/s with full corrections and counting nothing was lost; the GPU was 74 % busy
+  (59 % without counting). Files in `events` and `stempy` format have the same size.
+- Hits per frame scale with the frame area: 6,400 per 1024 x 3840 frame is the density of
+  1,600 per 1024 x 960 DIFF frame.
+
+**Disk and buffers.** The writer reached 4.6 GB/s on that disk (Samsung 9100 PRO) with one receiver.
+
+- 5.1 GB/s of hits for 12 s with `host_buffer_mb: 24000`: nothing lost; the file was complete 4.6 s
+  after the run.
+- The same for 20 s with `host_buffer_mb: 4096`: 153 of 3,665 buckets dropped once the buffer was
+  full. The file is valid and says which frames are missing (`buckets_dropped`, gaps in
+  `frame_number`).
+- Above about 4 GB/s of hits per receiver, the default `buffers_per_receiver: 4` loses an occasional
+  bucket (1 to 7 in 1,100) because the copy off the GPU falls behind for a moment; 16 lost none.
+  Such rates mean more than 10 % of the pixels are hit, far beyond where counting is useful.
+
+Not measured: a real NIC, several receivers on one GPU, the site's GPUs, and DIFF-mode frames from
+the live source (this branch has no detector-mode support).
