@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
   config.start_recording = true;
   config.capture_counter_file = "";
   uint32_t zlp_width = 0, sessions = 1;
+  int then_patch = -1;  // patch size of the second recording, set at run time
   for (int i = 9; i < argc; ++i) {
     const std::string item = argv[i], key = item.substr(0, item.find('=')),
                       value = item.substr(item.find('=') + 1);
@@ -70,6 +71,14 @@ int main(int argc, char** argv) {
     else if (key == "zlp_high") t.zlp_high = std::stod(value);
     else if (key == "zlp_width") zlp_width = std::stoul(value);
     else if (key == "edge") t.excluded_edge_rows = std::stoul(value);
+    else if (key == "select") t.select = parse_counting_selection(value);
+    else if (key == "cluster_low") t.cluster_low = std::stod(value);
+    else if (key == "max_size") t.pristine_max_size = std::stoul(value);
+    else if (key == "max_length") t.pristine_max_length = std::stod(value);
+    else if (key == "centroid") config.runtime.centroid = value == "1";
+    else if (key == "cluster") config.runtime.cluster = value == "1";
+    else if (key == "patch") config.runtime.patch = std::stoul(value);
+    else if (key == "then_patch") then_patch = std::stoi(value);
     else if (key == "format") config.runtime.format = parse_counted_format(value);
     else if (key == "path") config.runtime.filepath_template = value;
     else if (key == "rows") config.runtime.scan_rows = std::stoul(value);
@@ -83,7 +92,11 @@ int main(int argc, char** argv) {
   const size_t frame_bytes = size_t{height} * width * sample_type_bytes(type);
   CountedOutput output(config, height, width, bucket, receivers, zlp_width);
   for (uint32_t session = 0; session < sessions; ++session) {
-    if (session > 0) { output.start(); }
+    if (session > 0) {
+      auto runtime = output.state().config;
+      if (then_patch >= 0) { runtime.patch = then_patch; output.configure(runtime); }
+      output.start();
+    }
     FILE* in = std::fopen(argv[1], "rb");
     if (!in) { return 2; }
     std::vector<uint8_t> data(frame_bytes * bucket);
@@ -155,6 +168,78 @@ def reference(frames, low, high, method="local_max", edge=0, zlp_width=0, zlp_lo
         rows, columns = np.nonzero(hit)
         out.append(((rows + edge) * frame.shape[1] + columns).astype(np.uint32))
     return out
+
+
+def reference_shapes(frames, hits, low, high, cluster_low=None, edge=0, zlp_width=0, zlp_low=None, zlp_high=None):
+    """Cluster and centroid of every hit, written as plainly as possible: the cluster grows from the hit
+    pixel by pixel within 7 x 7. Returns one dictionary per hit, all frames in one list."""
+    height, width = frames.shape[1:]
+    out = []
+    for frame, events in zip(frames.astype(np.float64), hits):
+        is_hit = {(int(e) // width, int(e) % width) for e in events}
+
+        def value(r, c):
+            return frame[r, c] if edge <= r < height - edge and 0 <= c < width else None
+
+        def low_at(c):
+            return cluster_low or (zlp_low if zlp_low is not None and c < zlp_width else low)
+
+        def high_at(c):
+            return (zlp_high if zlp_high is not None and c < zlp_width else high) or np.inf
+
+        for r0, c0 in sorted(is_hit):
+            cluster, todo = {(r0, c0)}, [(r0, c0)]
+            while todo:
+                r, c = todo.pop()
+                for n in ((r + i, c + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                    if n not in cluster and max(abs(n[0] - r0), abs(n[1] - c0)) <= 3 and \
+                            value(*n) is not None and value(*n) > low_at(n[1]):
+                        cluster.add(n)
+                        todo.append(n)
+            pixels = np.array(sorted(cluster))
+            charge = np.array([frame[r, c] for r, c in pixels])
+            covariance = np.cov(pixels.T, aweights=charge, bias=True) if len(pixels) > 1 else np.zeros((2, 2))
+            axes = np.sqrt(np.clip(np.linalg.eigvalsh(covariance), 0, None))
+            peak = frame[r0, c0]
+            others = [(frame[p], p) for p in is_hit & cluster if p != (r0, c0)]
+            largest = not any(v > peak or (v == peak and p < (r0, c0)) for v, p in others) and \
+                not any(frame[r, c] >= high_at(c) for r, c in pixels)
+            block = np.array([[value(r0 + i, c0 + j) or 0.0 for j in (-1, 0, 1)] for i in (-1, 0, 1)])
+            block[(block < 0) | (block >= [high_at(c0 + j) for j in (-1, 0, 1)])] = 0
+            step = np.array([-1, 0, 1])
+            out.append(dict(charge=charge.sum(), peak=peak, size=len(pixels), hits=1 + len(others),
+                            length=axes[1], width=axes[0], largest=largest,
+                            open=np.abs(pixels - (r0, c0)).max() == 3,
+                            centroid=(step @ block.sum(1) / block.sum(), step @ block.sum(0) / block.sum())))
+    return {k: np.array([hit[k] for hit in out]) for k in out[0]}
+
+
+def reference_patches(frames, hits, side, edge=0):
+    """The pixels around every hit, -32768 outside the image."""
+    half = side // 2
+    out = []
+    for frame, events in zip(frames, hits):
+        padded = np.full((frame.shape[0] + 2 * half, frame.shape[1] + 2 * half), -32768.0)
+        inside = padded[half:half + frame.shape[0], half:half + frame.shape[1]]
+        inside[edge:frame.shape[0] - edge] = np.rint(np.clip(frame[edge:frame.shape[0] - edge].astype(np.float64), -32767, 32767))
+        for r, c in zip(events // frame.shape[1], events % frame.shape[1]):
+            out.append(padded[r:r + side, c:c + side])
+    return np.array(out, np.int16)
+
+
+def add_tracks(frames, seed=2, tracks=6):
+    """Electrons that travel sideways: chains of 4 to 9 pixels with uneven charge."""
+    rng = np.random.default_rng(seed)
+    frames = frames.copy()
+    for frame in frames:
+        for _ in range(tracks):
+            r, c = (int(rng.integers(0, n)) for n in frame.shape)
+            step = rng.integers(-1, 2, 2)
+            for _ in range(rng.integers(4, 10)):
+                if 0 <= r < frame.shape[0] and 0 <= c < frame.shape[1]:
+                    frame[r, c] += np.asarray(rng.uniform(40, 250)).astype(frame.dtype)
+                r, c = r + int(step[0]) + int(rng.integers(0, 2)), c + int(step[1]) + int(rng.integers(0, 2))
+    return frames
 
 
 def synthetic(shape, dtype, seed=1, electrons=40):
@@ -280,10 +365,89 @@ def main():
         assert describe(converted, ("metadata/stem_daqiri",)) == describe(path, ("metadata/stem_daqiri",))
         print("PASS scripts/counting/counted_to_stempy.py == direct stempy file")
 
+        check_shapes(harness, folder)
+
         if importlib.util.find_spec("stempy") is None:
             print("SKIP comparison with stempy (not installed)")
             return
         compare_with_stempy(harness, folder)
+
+
+def check_shapes(harness, folder):
+    """Centroid, cluster, patch and selection."""
+    unit = 0.02
+    checked = 0
+    for dtype in ("float32", "int16", "uint16"):
+        frames = add_tracks(synthetic((16, 48, 100), dtype, seed=11))
+        for options in ({"low": 22, "high": 400}, {"low": 30, "high": 0, "cluster_low": 13},
+                        {"low": 22, "high": 400, "edge": 4, "zlp_width": 37, "zlp_low": 60, "zlp_high": 110}):
+            rule = {k: v for k, v in options.items() if k != "cluster_low"}
+            hits = reference(frames, **rule)
+            want = reference_shapes(frames, hits, **options)
+            keep = {"all": np.ones(len(want["size"]), bool), "clusters": want["largest"]}
+            keep["pristine"] = want["largest"] & (want["hits"] == 1) & (want["size"] <= 5) & \
+                (np.rint(want["length"] / unit) <= 35)
+            assert keep["all"].sum() > keep["clusters"].sum() > keep["pristine"].sum() > 100
+            for (select, kept), side in zip(keep.items(), (3, 5, 7)):
+                path, totals, _ = run(harness, folder, frames, "shapes", select=select, centroid=1, cluster=1,
+                                      patch=side, max_size=5, max_length=0.7, **options)
+                frame_of_hit = np.repeat(np.arange(len(hits)), [len(h) for h in hits])
+                expected = [h[kept[frame_of_hit == i]] for i, h in enumerate(hits)]
+                _, lists, _, attrs = read_events(path)
+                assert same(lists, expected), (dtype, options, select)
+                assert attrs["select"] == select
+                with h5py.File(path) as f:
+                    cluster, centroid, patch = (f["counted"][k][:] for k in ("cluster", "centroid", "patch"))
+                    assert f["counted/cluster"].attrs["length_unit_pixels"] == unit
+                assert len(cluster) == len(centroid) == len(patch) == kept.sum() == totals["events"]
+                assert np.allclose(cluster["charge"], want["charge"][kept], rtol=1e-5)
+                assert np.array_equal(cluster["peak"], np.rint(np.minimum(want["peak"][kept], 32767)))
+                for name in ("size", "hits"):
+                    assert np.array_equal(cluster[name], want[name][kept]), name
+                for name in ("length", "width"):  # one unit: float rounding
+                    assert np.abs(cluster[name] - want[name][kept] / unit).max() <= 0.51, name
+                assert np.array_equal(cluster["flags"], want["largest"][kept] + 2 * want["open"][kept])
+                assert np.abs(centroid / 128 - want["centroid"][kept]).max() <= 0.51 / 128
+                assert np.array_equal(patch, reference_patches(frames, expected, side, options.get("edge", 0)))
+                checked += len(cluster)
+                if select == "all":
+                    # The same selection made afterwards from the file.
+                    for later in ("clusters", "pristine"):
+                        converted = folder / "selected.h5"
+                        counted_to_stempy.convert([path], converted, (4, 4), select=later, max_size=5, max_length=0.7)
+                        with h5py.File(converted) as f:
+                            assert same(list(f["electron_events/frames"][:]),
+                                        [h[keep[later][frame_of_hit == i]] for i, h in enumerate(hits)])
+                        converted.unlink()
+                path.unlink()
+    print(f"PASS centroid, cluster shape, patches and selection == plain Python reference ({checked} hits)")
+
+    # Settings changed between two recordings: more per hit, so fewer hits fit into the same buffers.
+    hits = reference(frames, 22, 400)
+    path, _, lines = run(harness, folder, frames, "later_{capture}", low=22, high=400, sessions=2, then_patch=7, max_events=1200)
+    first, second = (folder / f"later_{i}.h5" for i in (0, 1))
+    with h5py.File(first) as a, h5py.File(second) as b:
+        assert "patch" not in a["counted"] and np.array_equal(a["counted/events"][:], np.concatenate(hits))
+        flags = b["counted/frame_flags"][:]
+        stored = [h if not flag & 2 else h[:0] for h, flag in zip(hits, flags)]
+        assert 0 < (flags & 2).astype(bool).sum() < len(flags)
+        assert np.array_equal(b["counted/patch"][:], reference_patches(frames, stored, 7))
+    print("PASS patches switched on at run time, overflow handled")
+
+    # Finer grid: the hit stays within a pixel of where it was, and evened-out offsets fill it evenly.
+    path, _, _ = run(harness, folder, frames, "fine", low=22, high=400, centroid=1)
+    for even_out in (True, False):
+        converted = folder / "fine_out.h5"
+        counted_to_stempy.convert([path], converted, (4, 4), upsample=4, even_out=even_out)
+        with h5py.File(converted) as f, h5py.File(path) as source:
+            fine = np.concatenate(list(f["electron_events/frames"][:]))
+            assert f["electron_events/frames"].attrs["Nx"] == 192 and f["electron_events/frames"].attrs["Ny"] == 400
+            assert len(fine) == len(source["counted/events"])
+            sub = np.bincount(fine % 400 % 4, minlength=4) / len(fine)
+        if even_out:
+            assert np.abs(sub - 0.25).max() < 0.05, sub
+        converted.unlink()
+    print("PASS counted_to_stempy.py --upsample")
 
 
 def event_array(buffer):

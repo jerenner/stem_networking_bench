@@ -64,6 +64,7 @@ inline cudaError_t cudaEventQuery(cudaEvent_t) { return cudaSuccess; }
 template <typename T> T atomicAdd(T* p, T v) { const T old = *p; *p += v; return old; }
 inline int __popc(uint32_t v) { return __builtin_popcount(v); }
 inline int __ffs(int v) { return __builtin_ffs(v); }
+inline int __ffsll(long long v) { return __builtin_ffsll(v); }
 inline float __logf(float v) { return std::log(v); }
 inline float __expf(float v) { return std::exp(v); }
 inline int __float2int_rn(float v) { return static_cast<int>(std::nearbyint(v)); }

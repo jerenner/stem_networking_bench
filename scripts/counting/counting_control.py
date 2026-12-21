@@ -6,10 +6,12 @@ counting.enabled in its configuration).
     python counting_control.py status
     python counting_control.py start low=22 high=400
     python counting_control.py start format=stempy scan_shape=[512,512]
+    python counting_control.py start select=pristine centroid=true patch=5
     python counting_control.py stop
 
 Settings are the run-time keys of the `counting` block: method, low, high, zlp_low, zlp_high,
-excluded_edge_rows, format, filepath_template, max_frames, scan_shape, frames_per_position. They can
+excluded_edge_rows, select, cluster_low, pristine_max_size, pristine_max_length, centroid, cluster,
+patch, format, filepath_template, max_frames, scan_shape, frames_per_position. They can
 change only while nothing is being recorded. Receivers on several hosts: give --endpoint once for each.
 """
 
@@ -48,7 +50,9 @@ def describe(state):
     stats = state["stats"]
     phase = "recording" if state["recording"] else "writing the rest" if state["busy"] else "idle"
     high = state["high"] or "none"
-    lines = [f"{phase}; {state['method']}, low {state['low']:g}, high {high}, format {state['format']}",
+    extra = [k for k in ("centroid", "cluster") if state[k]] + ([f"{state['patch']}x{state['patch']} patch"] if state["patch"] else [])
+    lines = [f"{phase}; {state['method']}, low {state['low']:g}, high {high}, select {state['select']}, format {state['format']}",
+             f"  per hit: {' + '.join(['pixel'] + extra)}, {state['bytes_per_event']} bytes; room for {state['max_events_per_frame']} hits per frame",
              f"  {stats['frames']} frames, {stats['events']} events "
              f"({stats['last_events_per_frame']:.0f} per frame in the last bucket), file {state['current_file'] or '-'}"]
     lost = {k: stats[k] for k in ("buckets_dropped", "frames_overflowed", "incomplete_buckets") if stats[k]}

@@ -29,6 +29,10 @@ struct CountingThresholds {
   double zlp_low = -1.0;     // < 0: same as low. Columns < processor.blr_zlp_width (EELS frames only)
   double zlp_high = -1.0;    // < 0: same as high
   uint32_t excluded_edge_rows = 0;  // detector reference rows at the top and bottom edge
+  CountingSelection select = CountingSelection::kAll;
+  double cluster_low = 0.0;         // pixels above this belong to a cluster; 0 = the hit threshold
+  uint32_t pristine_max_size = 6;   // pixels
+  double pristine_max_length = 0.75;  // rms extent along the longest axis, pixels
 };
 
 struct CountedOutputRuntime {
@@ -39,12 +43,18 @@ struct CountedOutputRuntime {
   uint32_t scan_rows = 0;    // scan_shape: [rows, columns], required by kStempy
   uint32_t scan_columns = 0;
   uint32_t frames_per_position = 1;
+  // Stored for every hit besides its pixel (kEvents only).
+  bool centroid = false;  // 3 x 3 centre of gravity
+  bool cluster = false;   // charge and shape of the cluster
+  uint32_t patch = 0;     // side of the image patch around the hit: 0 (none), 3, 5 or 7
 };
 
 struct CountedOutputConfig {
   bool enabled = false;
   bool start_recording = false;
-  uint32_t max_events_per_frame = 65536;  // averaged over a bucket; sizes the GPU buffers
+  // Averaged over a bucket; sizes the GPU buffers together with what the start-up settings store per
+  // hit. If more is stored per hit at run time, fewer hits fit.
+  uint32_t max_events_per_frame = 65536;
   uint32_t buffers_per_receiver = 4;
   uint32_t host_buffer_mb = 4096;
   std::string capture_counter_file = "/data/.stem_counted_counter";
@@ -63,6 +73,8 @@ struct CountedOutputState {
   uint64_t frames_overflowed = 0;     // more hits than max_events_per_frame allows
   uint64_t incomplete_buckets = 0;    // recorded, but packets were missing
   double last_events_per_frame = 0.0;
+  uint32_t bytes_per_event = 0;       // with the current settings
+  uint32_t max_events_per_frame = 0;  // with the current settings
   uint64_t host_buffer_bytes = 0;     // hits waiting for the disk
   uint64_t files_written = 0;         // since start-up
   uint64_t errors = 0;
@@ -73,6 +85,8 @@ CountingMethod parse_counting_method(const std::string& value);
 const char* counting_method_name(CountingMethod method);
 CountedFormat parse_counted_format(const std::string& value);
 const char* counted_format_name(CountedFormat format);
+CountingSelection parse_counting_selection(const std::string& value);
+const char* counting_selection_name(CountingSelection selection);
 
 class CountedOutput {
  public:

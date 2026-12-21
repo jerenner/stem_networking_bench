@@ -238,6 +238,8 @@ tools in `scripts/counting`). It is new and must stay off unless asked for: keep
 `enabled: true` under `cpp_daqiri/configs/`. The `local_max` method and the
 `stempy` file format must stay identical to stempy; run
 `cpp_daqiri/tests/test_counting.py` (with stempy installed) after changing them.
+Cluster selection, centroids and patches (`select`, `centroid`, `cluster`, `patch`)
+are additions that default to off and must not change the default output.
 New HDF5 code in the receiver has to take `stem::hdf5_mutex()`.
 
 ## Conventions

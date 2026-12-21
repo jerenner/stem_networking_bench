@@ -470,6 +470,16 @@ void apply_counting_node(stem::CountedOutputRuntime& value, const YAML::Node& no
   threshold.zlp_high = node["zlp_high"].as<double>(threshold.zlp_high);
   threshold.excluded_edge_rows =
       node["excluded_edge_rows"].as<uint32_t>(threshold.excluded_edge_rows);
+  threshold.select = stem::parse_counting_selection(
+      node["select"].as<std::string>(stem::counting_selection_name(threshold.select)));
+  threshold.cluster_low = node["cluster_low"].as<double>(threshold.cluster_low);
+  threshold.pristine_max_size =
+      node["pristine_max_size"].as<uint32_t>(threshold.pristine_max_size);
+  threshold.pristine_max_length =
+      node["pristine_max_length"].as<double>(threshold.pristine_max_length);
+  value.centroid = node["centroid"].as<bool>(value.centroid);
+  value.cluster = node["cluster"].as<bool>(value.cluster);
+  value.patch = node["patch"].as<uint32_t>(value.patch);
   value.format = stem::parse_counted_format(
       node["format"].as<std::string>(stem::counted_format_name(value.format)));
   value.filepath_template =
@@ -2261,7 +2271,8 @@ class RuntimeController {
     if (node.size() > (node["action"] ? 1u : 0u)) {
       static const std::set<std::string> known = {
           "action", "method", "low", "high", "zlp_low", "zlp_high", "excluded_edge_rows", "format",
-          "filepath_template", "max_frames", "scan_shape", "frames_per_position"};
+          "filepath_template", "max_frames", "scan_shape", "frames_per_position", "select",
+          "cluster_low", "pristine_max_size", "pristine_max_length", "centroid", "cluster", "patch"};
       for (const auto& entry : node) {
         const std::string key = entry.first.as<std::string>();
         if (known.count(key) == 0) {
@@ -2395,6 +2406,15 @@ class RuntimeController {
          << ",\"low\":" << t.low << ",\"high\":" << t.high
          << ",\"zlp_low\":" << t.zlp_low << ",\"zlp_high\":" << t.zlp_high
          << ",\"excluded_edge_rows\":" << t.excluded_edge_rows
+         << ",\"select\":\"" << stem::counting_selection_name(t.select) << "\""
+         << ",\"cluster_low\":" << t.cluster_low
+         << ",\"pristine_max_size\":" << t.pristine_max_size
+         << ",\"pristine_max_length\":" << t.pristine_max_length
+         << ",\"centroid\":" << (s.config.centroid ? "true" : "false")
+         << ",\"cluster\":" << (s.config.cluster ? "true" : "false")
+         << ",\"patch\":" << s.config.patch
+         << ",\"bytes_per_event\":" << s.bytes_per_event
+         << ",\"max_events_per_frame\":" << s.max_events_per_frame
          << ",\"format\":\"" << stem::counted_format_name(s.config.format) << "\""
          << ",\"filepath_template\":\"" << control_json_escape(s.config.filepath_template) << "\""
          << ",\"max_frames\":" << s.config.max_frames
@@ -4155,7 +4175,11 @@ int main(int argc, char** argv) {
     if (counting.enabled) {
       const auto& t = counting.runtime.thresholds;
       std::cout << "counting enabled method=" << stem::counting_method_name(t.method)
-                << " low=" << t.low << " high=" << t.high << " format="
+                << " low=" << t.low << " high=" << t.high
+                << " select=" << stem::counting_selection_name(t.select)
+                << " centroid=" << (counting.runtime.centroid ? "true" : "false")
+                << " cluster=" << (counting.runtime.cluster ? "true" : "false")
+                << " patch=" << counting.runtime.patch << " format="
                 << stem::counted_format_name(counting.runtime.format) << " start_recording="
                 << (counting.start_recording ? "true" : "false") << "\n";
     }
